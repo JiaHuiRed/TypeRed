@@ -1,5 +1,5 @@
 ﻿/* author Red */
-/* TypeRed — Markdown Reader & Editor v0.3.0 */
+/* TypeRed — Markdown Reader & Editor v0.8.4 */
 /* #260518 Red 0.1.0 新增护眼/米黄/夜间主题 */
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -364,7 +364,13 @@ html.cream #toc {
 }
 
 /* ── 图片 ── */
+#content a:has(> img:only-child),
+#content a.image-link { text-decoration: none; }
+#content a.image-link { cursor: zoom-in; }
+#content a:not(.image-link) img { cursor: pointer; }
+#img-overlay span { color: white; }
 #content img {
+  cursor: zoom-in;
   max-width: 100%;
   border-radius: 6px;
   margin: 0.5em 0;

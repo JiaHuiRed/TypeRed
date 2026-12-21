@@ -1,5 +1,5 @@
 /* author Red */
-/* TypeRed — Markdown Reader & Editor v0.8.3 — 事件委托版 */
+/* TypeRed — Markdown Reader & Editor v0.8.4 — 事件委托版 */
 /* 使用事件委托支持动态加载的内容块 */
 
 (function() {
@@ -10,18 +10,29 @@
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var scrollOpts = reduceMotion ? {behavior: 'auto'} : {behavior: 'smooth'};
 
-  // ── TOC 锚点跳转 ──
   var toc = document.getElementById('toc');
-  if (toc) {
-    toc.addEventListener('click', function(e) {
-      var a = e.target.closest('a[href^="#"]');
-      if (!a) return;
-      e.preventDefault();
-      var id = a.getAttribute('href').replace(/.*#/, '');
-      var el = document.getElementById(id);
-      if (el) { el.scrollIntoView(scrollOpts); }
-    });
+  var content = document.getElementById('content');
+
+  function target(id) {
+    return document.getElementById(id) || document.getElementsByName(id)[0];
   }
+  window.typeRedJump = function(id, options) {
+    if (!target(id)) window.typeRedLoadAll?.();
+    var el = target(id) || target(id.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '-').replace(/^-|-$/g, ''));
+    if (el) el.scrollIntoView(options || {behavior: 'instant'});
+  };
+
+  // 目录、正文中的同页引用和脚注走同一套定位逻辑。
+  document.addEventListener('click', function(e) {
+    if (e.defaultPrevented) return;
+    var a = e.target.closest('a[href^="#"]');
+    if (!a) return;
+    e.preventDefault();
+    var id = a.getAttribute('href').slice(1);
+    try { id = decodeURIComponent(id); } catch (_) {}
+    if (id) window.typeRedJump(id, scrollOpts);
+    else window.scrollTo(0, 0);
+  });
 
   // ── TOC 当前标题高亮（IntersectionObserver，覆盖分块后插入的标题） ──
   (function() {
@@ -55,7 +66,6 @@
     }
     watchAll();
     //260930 Red 分块加载会陆续插入标题，用 MutationObserver 补挂观察器
-    var content = document.getElementById('content');
     if (content) {
       new MutationObserver(watchAll).observe(content, {childList: true, subtree: true});
     }
@@ -86,26 +96,14 @@
     });
   })();
 
-  // ── 可点击任务列表复选框（事件委托） ──
-  var content = document.getElementById('content');
-  if (content) {
-    content.addEventListener('change', function(e) {
-      if (e.target.matches('.task-list-item input[type="checkbox"]')) {
-        /* 状态变化已自动反映在 checked 属性上 */
-      }
-    });
-  }
-
   // ── 图片点击放大遮罩层（事件委托） ──
   (function() {
     var overlay = document.createElement('div');
     overlay.id = 'img-overlay';
     overlay.innerHTML = '<button class="img-close" type="button" aria-label="关闭">&times;</button>' +
                         '<img src="" alt="">';
-    overlay.addEventListener('click', function(e) {
-      if (e.target === overlay || e.target.classList.contains('img-close')) {
-        overlay.classList.remove('active');
-      }
+    overlay.addEventListener('click', function() {
+      overlay.classList.remove('active');
     });
     document.body.appendChild(overlay);
 
@@ -115,16 +113,50 @@
       }
     });
 
-    // 事件委托：content 内的任何 img 点击
+    var preview = overlay.querySelector('img');
+    var error = document.createElement('span');
+    error.textContent = '无法加载图片，点击关闭';
+    error.hidden = true;
+    overlay.appendChild(error);
+    preview.onerror = function() {
+      preview.hidden = true;
+      error.hidden = false;
+    };
+    window.typeRedImage = function(src, alt) {
+      preview.hidden = false;
+      error.hidden = true;
+      preview.alt = alt || '';
+      preview.src = src;
+      overlay.classList.add('active');
+    };
+
+    function imageLink(link) {
+      return link && /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|avif)$/i.test(link.pathname);
+    }
+    function markImages(root) {
+      root.querySelectorAll('a[href]').forEach(function(a) {
+        if (a.protocol === 'file:' && imageLink(a)) a.classList.add('image-link');
+      });
+    }
     if (content) {
+      markImages(content);
+      new MutationObserver(function(records) {
+        records.forEach(function(record) {
+          record.addedNodes.forEach(function(node) {
+            if (node.nodeType === 1) markImages(node);
+          });
+        });
+      }).observe(content, {childList: true});
+
       content.addEventListener('click', function(e) {
         var img = e.target.closest('img');
-        if (!img) return;
-        if (img.closest('.img-close')) return;
-        e.stopPropagation();
-        overlay.querySelector('img').src = img.src;
-        overlay.querySelector('img').alt = img.alt;
-        overlay.classList.add('active');
+        var link = e.target.closest('a[href]');
+        var fullSize = imageLink(link);
+        // 缩略图链接优先看原图。必须同时阻止外层链接默认导航。
+        if (link && !fullSize) return;
+        if (!img && !(fullSize && link.protocol === 'file:')) return;
+        e.preventDefault();
+        window.typeRedImage(fullSize ? link.href : img.src, img ? img.alt : link.textContent);
       });
     }
   })();

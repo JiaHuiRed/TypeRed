@@ -1,5 +1,5 @@
 # author Red
-# TypeRed — Markdown Reader & Editor v0.8.3
+# TypeRed — Markdown Reader & Editor v0.8.4
 #//#260518 Red 0.3.0 编辑模式/实时预览/Markdown格式快捷键/上下标高亮渲染
 #//#260518 Red 0.3.1 欢迎页详细化/修复代码围栏嵌套渲染/README补全快捷键
 #//#260518 Red 0.3.2 pygments_css缓存/字数统计/编辑模式Ctrl+F指向编辑区
@@ -22,6 +22,7 @@
 #//#260914 Red 0.8.1 导出 HTML / 系统打印（隐藏视图全量渲染，light 主题无 TOC）；修 _typograph 裸 pre 标签残留（0.6.5 起）
 #//#260914 Red 0.8.2 预览/编辑器左右互换：渲染预览占据左侧主阅读位，编辑器移至右侧
 #//#260930 Red 0.8.3 修超大文件预览白屏与多标签预览错页，预览页 CSP 脚本隔离，原子保存/渲染取消/目录高亮等健壮性修复
+#//#261221 Red 0.8.4 修复图片与文档链接、跨标签保存、外部冲突、刷新和长文查找
 
 import sys
 import os
@@ -33,7 +34,8 @@ import tempfile
 import json
 import hashlib
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 
 
 import emoji
@@ -52,7 +54,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import (
     Qt, QUrl, QPointF, QRectF, QRect, QEvent, QObject,
     QFileSystemWatcher, QSettings, QSize, QPoint, QTimer,
-    QThread, Signal,
+    QThread, Signal, QSignalBlocker,
 )
 from PySide6.QtGui import (
     QIcon, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut,
@@ -60,7 +62,7 @@ from PySide6.QtGui import (
     QMouseEvent, QAction, QTextCursor, QTextDocument, QRegion, QDesktopServices, QMovie,
 )
 
-VERSION  = "0.8.3"
+VERSION  = "0.8.4"
 APP_NAME = "TypeRed"
 BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 
@@ -73,7 +75,6 @@ def _cleanup_typered_tmp(path: str) -> None:
     except OSError:
         pass
 
-_TMP_PREVIEW = os.path.join(tempfile.gettempdir(), 'typered_preview.html')
 MAX_RECENT = 10
 SUPPORTED_EXTS = ('.md', '.markdown', '.mdown', '.txt', '.xmind')
 # 渐进渲染阈值：>50KB 启用分块，>256KB 异步渲染
@@ -160,8 +161,11 @@ class _TabData:
     text: str = ''
     modified: bool = False
     is_xmind: bool = False
-    nav_history: list = field(default_factory=list)
-    nav_idx: int = -1
+    disk_hash: bytes | None = None
+    encoding: str = 'utf-8'
+    newline: str = os.linesep
+    scroll_y: int = 0
+    cursor: int = 0
 
 
 # ── 程序化图标 ────────────────────────────────────────────────────────────────
@@ -188,10 +192,33 @@ def make_app_icon() -> QIcon:
 
 # ── Markdown 渲染 ─────────────────────────────────────────────────────────────
 
+def _document_url(url: str) -> str:
+    """转成相对 file 基址可解析的路径，保留转义、查询串与章节名。"""
+    if re.match(r'^file:///(?!/)', url, re.I):
+        url = url[7:]
+    elif re.match(r'^[a-z]:(?:/|\\|%5c)', url, re.I):
+        url = '/' + url
+    elif re.match(r'^[a-z][a-z0-9+.-]*:|^//', url, re.I):
+        return url
+    return re.sub(r'\\|%5c', '/', url, flags=re.I)
+
+
 class TypeRedRenderer(mistune.HTMLRenderer):
     def __init__(self):
         super().__init__(escape=False)
         self.toc_entries: list[tuple[int, str, str]] = []
+
+    def text(self, text: str) -> str:
+        # 只处理展示文字。源码、代码示例、URL 和 HTML 属性原样保留。
+        if ':' in text:
+            text = emoji.emojize(text, language='alias')
+        return _typograph(super().text(text))
+
+    def link(self, text: str, url: str, title: str | None = None) -> str:
+        return super().link(text, _document_url(url), title)
+
+    def image(self, text: str, url: str, title: str | None = None) -> str:
+        return super().image(text, _document_url(url), title)
 
     def reset_toc(self):
         self.toc_entries.clear()
@@ -270,26 +297,10 @@ _TYPOGRAPH = [
     (r'\(tm\)',              '\u2122'),  # (tm) → ™
 ]
 
-_TAG_BLOCK = re.compile(
-    r'(<(?:pre|code|style|script)\b[^>]*>.*?</(?:pre|code|style|script)>)',
-    re.DOTALL | re.IGNORECASE,
-)
-
 def _typograph(text: str) -> str:
-    """Apply typographic replacements outside code/pre/style blocks."""
-    def apply(seg: str) -> str:
-        for pattern, repl in _TYPOGRAPH:
-            seg = re.sub(pattern, repl, seg)
-        return seg
-    # 不能用 _TAG_BLOCK.split：pattern 内层组 (pre|code|...) 会被 split 一并插回，
-    # 字面 'pre' 落在奇数位被当受保护块拼回输出（0.6.5 起每个代码块后拖一个裸 pre）
-    out, last = [], 0
-    for mch in _TAG_BLOCK.finditer(text):
-        out.append(apply(text[last:mch.start()]))
-        out.append(mch.group(0))
-        last = mch.end()
-    out.append(apply(text[last:]))
-    return ''.join(out)
+    for pattern, repl in _TYPOGRAPH:
+        text = re.sub(pattern, repl, text)
+    return text
 
 
 # ── 块级拆分与渐进渲染 ─────────────────────────────────────────────────────────
@@ -380,9 +391,7 @@ def _render_to_body_toc(text: str, own_md: bool = False) -> tuple[str, str]:
     else:
         md = _get_md_instance()
     md.renderer.reset_toc()
-    text = re.sub(r"</?div[^>]*>", "", text)
     body = md(text)
-    body = _typograph(body)
     toc = build_toc(md.renderer.toc_entries)
     return body, toc
 
@@ -414,19 +423,55 @@ def _json_safe_embed(s: str) -> str:
     return re.sub(r'</script>', r'<\\/script>', s, flags=re.IGNORECASE).replace('<!--', '<\\!--')
 
 
-def _atomic_write(path: str, text: str):
-    """260930 Red 先写同目录临时文件再原子替换，避免写一半损坏磁盘上的最后一份拷贝。"""
-    tmp = path + '.typered.tmp'
+class _ExternalChange(Exception):
+    """自打开或上次写入以来，文件已被其他程序改写或删除。"""
+
+
+def _disk_hash(data: bytes) -> bytes:
+    return hashlib.blake2b(data, digest_size=16).digest()
+
+
+def _read_document(path: str) -> _TabData:
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'找不到文件 {path}')
+    if path.lower().endswith('.xmind'):
+        text = _xmind_to_markdown(path)
+        if not text:
+            raise ValueError('无法解析 XMind 文件')
+        return _TabData(path=path, text=text, is_xmind=True)
+    if not path.lower().endswith(SUPPORTED_EXTS):
+        raise ValueError('不支持的附件类型，请用对应应用打开')
+    data = Path(path).read_bytes()
+    if b'\0' in data:
+        raise ValueError('无法作为文本打开二进制文件')
+    encoding = 'utf-8-sig' if data.startswith(b'\xef\xbb\xbf') else 'utf-8'
     try:
-        with open(tmp, 'w', encoding='utf-8') as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except Exception:
+        text = data.decode(encoding)
+    except UnicodeDecodeError:
+        encoding = 'gbk'
+        text = data.decode(encoding)
+    line_end = re.search(r'\r\n|\n|\r', text)
+    return _TabData(path=path, text=text.replace('\r\n', '\n').replace('\r', '\n'),
+                    disk_hash=_disk_hash(data), encoding=encoding,
+                    newline=line_end.group() if line_end else os.linesep)
+
+
+def _atomic_write(path: str, data: bytes, expected: bytes | None) -> bytes:
+    # 临时文件用唯一名称。替换前再次核对磁盘版本，不依赖监听器的投递顺序或时间戳精度。
+    tmp = tempfile.NamedTemporaryFile(dir=os.path.dirname(path), prefix='.typered-', delete=False)
+    try:
+        with tmp:
+            tmp.write(data)
         try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        raise
+            current = _disk_hash(Path(path).read_bytes())
+        except FileNotFoundError:
+            current = None
+        if current != expected:
+            raise _ExternalChange()
+        os.replace(tmp.name, path)
+    finally:
+        _cleanup_typered_tmp(tmp.name)
+    return _disk_hash(data)
 
 
 class _ChunkedRenderWorker(QThread):
@@ -572,7 +617,7 @@ def build_page(body: str, toc: str, theme: str, title: str = '', is_xmind: bool 
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp}">
-<title>{title}</title>
+<title>{html.escape(title)}</title>
 <style>{css_content}</style>
 <style>{pygments_css(theme)}</style>
 </head>
@@ -593,49 +638,38 @@ _CHUNKED_JS = r"""
 (function(){
 'use strict';
 var chunks = %CHUNKS_JSON%;
-var idx = 0, loading = false, BUFFER = 600, BATCH = 5;
+var idx = 0, BUFFER = 600, BATCH = 5;
+var content = document.getElementById('content');
+var hint = document.getElementById('content-loading');
 
-function loadMore() {
-  if (loading || idx >= chunks.length) return;
-  var remain = document.body.scrollHeight - (window.innerHeight + window.scrollY);
-  if (remain > BUFFER) return;
-  loading = true;
-  var content = document.getElementById('content');
-  if (!content) { loading = false; return; }
-  for (var i = 0; i < BATCH && idx < chunks.length; i++, idx++) {
+function append(count) {
+  var end = Math.min(chunks.length, idx + count);
+  var fragment = document.createDocumentFragment();
+  while (idx < end) {
     var d = document.createElement('div');
     d.innerHTML = chunks[idx];
-    content.appendChild(d);
+    chunks[idx++] = null;
+    fragment.appendChild(d);
   }
-  loading = false;
-  // 如果加载一批后仍不足视口高度，继续加载
-  var r2 = document.body.scrollHeight - (window.innerHeight + window.scrollY);
-  if (r2 < BUFFER && idx < chunks.length) loadMore();
+  content.appendChild(fragment);
+  if (idx === chunks.length) {
+    hint.style.display = 'none';
+    window.removeEventListener('scroll', loadMore);
+  }
 }
 
+function loadMore() {
+  while (idx < chunks.length && document.body.scrollHeight - innerHeight - scrollY <= BUFFER) {
+    append(BATCH);
+  }
+}
+
+// 普通浏览保持渐进加载。全文查找、跳至未挂载的标题和恢复远处阅读位置才补齐正文。
+window.typeRedLoadAll = function() {
+  if (idx < chunks.length) append(chunks.length - idx);
+};
 window.addEventListener('scroll', loadMore, {passive:true});
 loadMore();
-
-// TOC 锚点点击时确保目标可见（如果目标在未加载区块中，自动加载到它）
-document.querySelectorAll('#toc a').forEach(function(a){
-  a.addEventListener('click', function(e){
-    var id = this.getAttribute('href').replace(/.*#/, '');
-    var el = document.getElementById(id);
-    if (el) return;
-    // 目标元素不在 DOM 中，逐块加载直到出现
-    (function loadUntil(){
-      if (idx >= chunks.length) return;
-      var content = document.getElementById('content');
-      if (!content) return;
-      for (var i = 0; i < BATCH && idx < chunks.length; i++, idx++) {
-        var d = document.createElement('div');
-        d.innerHTML = chunks[idx];
-        content.appendChild(d);
-      }
-      if (!document.getElementById(id)) loadUntil();
-    })();
-  });
-});
 })();
 </script>
 """
@@ -655,7 +689,7 @@ def build_chunked_page(initial_body: str, remaining_json: str, toc: str, theme: 
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="{csp}">
-<title>{title}</title>
+<title>{html.escape(title)}</title>
 <style>{css_content}</style>
 <style>{pygments_css(theme)}</style>
 <style>
@@ -722,7 +756,7 @@ class LineNumberArea(QWidget):
 
 class Editor(QPlainTextEdit):
     """带 Markdown 格式快捷键的纯文本编辑器。"""
-    _IMG_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.tiff')
+    _IMG_EXTS = ('.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.svg', '.ico', '.tiff', '.tif', '.avif')
 
     def __init__(self, on_change):
         super().__init__()
@@ -852,6 +886,8 @@ class Editor(QPlainTextEdit):
     # ── Tab 缩进 ──────────────────────────────────────────────────────────────
 
     def keyPressEvent(self, e):
+        if self.isReadOnly():
+            return super().keyPressEvent(e)
         # Tab → 4 空格
         if e.key() == Qt.Key_Tab and not e.modifiers():
             self.insertPlainText('    ')
@@ -920,10 +956,16 @@ class Editor(QPlainTextEdit):
         super().dragEnterEvent(e)
 
     def dropEvent(self, e):
+        if self.isReadOnly():
+            return super().dropEvent(e)
         for u in e.mimeData().urls():
             path = u.toLocalFile()
             if path.lower().endswith(self._IMG_EXTS):
-                self.insertPlainText(f'![]({path.replace(chr(92), "/")})')
+                # Markdown 中用绝对 URL 路径，空格、括号与 # 不再截断图片地址。
+                src = u.path(QUrl.FullyEncoded).replace('(', '%28').replace(')', '%29')
+                if u.host():
+                    src = '//' + u.host() + src
+                self.insertPlainText(f'![]({src})')
                 e.acceptProposedAction()
                 return
         super().dropEvent(e)
@@ -1191,6 +1233,8 @@ class SearchBar(QWidget):
         self.input.textChanged.connect(self._search)
         self.input.returnPressed.connect(self._next)
         h1.addWidget(self.input)
+        self._match_label = QLabel()
+        h1.addWidget(self._match_label)
 
         self._btn_case = QPushButton('Aa')
         self._btn_case.setCheckable(True)
@@ -1242,15 +1286,25 @@ class SearchBar(QWidget):
 
     def set_view(self, view):
         self._view = view
+        view.page().findTextFinished.connect(self._found_in_view)
+
+    def _found_in_view(self, result):
+        if self.isVisible() and self._editor is None and self.input.text():
+            total = result.numberOfMatches()
+            self._match_label.setText(f'{result.activeMatch()}/{total}' if total else '无匹配')
 
     def set_target(self, editor=None):
         self._editor = editor
+        self._btn_word.setVisible(editor is not None)
+        self._match_label.clear()
 
     def show_bar(self, replace_mode: bool = False):
         self._replace_row.setVisible(replace_mode and self._editor is not None)
         self.setVisible(True)
         self.input.setFocus()
         self.input.selectAll()
+        if self._editor is None and self.input.text():
+            self._search(self.input.text())
 
     def hide_bar(self):
         self.setVisible(False)
@@ -1283,18 +1337,44 @@ class SearchBar(QWidget):
         self._whole_word = self._btn_word.isChecked()
         self._search(self.input.text())
 
+    def _find_in_view(self, text: str, flags):
+        view = self._view
+        if not view:
+            return
+        if not text:
+            self._match_label.clear()
+            view.findText('')
+            return
+        self._match_label.setText('查找中…')
+        if not self._win._preview_ready:
+            return  # 页面加载完成后会按当前输入重新搜索
+        # 必须等浏览器把剩余段落插入 DOM，Qt 的页内搜索只看已挂载的文字。
+        generation = self._win._render_generation
+
+        def search(_):
+            if (generation == self._win._render_generation and self.isVisible()
+                    and self._editor is None and text == self.input.text()):
+                view.findText(text, flags)
+
+        view.page().runJavaScript('window.typeRedLoadAll?.()', 0, search)
+
     def _search(self, text: str):
         if self._editor:
-            self._editor.find(text, self._editor_flags())
+            # 逐字输入时从选区起点重新查找，避免每输入一个字符就跳到下一处。
+            cur = self._editor.textCursor()
+            cur.setPosition(cur.selectionStart())
+            self._editor.setTextCursor(cur)
+            if text:
+                self._editor.find(text, self._editor_flags())
         elif self._view:
-            self._view.findText(text, self._view_flags())
+            self._find_in_view(text, self._view_flags())
 
     def _next(self):
         text = self.input.text()
         if self._editor:
             self._editor.find(text, self._editor_flags())
         elif self._view:
-            self._view.findText(text, self._view_flags())
+            self._find_in_view(text, self._view_flags())
 
     def _prev(self):
         text = self.input.text()
@@ -1302,49 +1382,48 @@ class SearchBar(QWidget):
             self._editor.find(text, self._editor_flags() | QTextDocument.FindFlag.FindBackward)
         elif self._view:
             from PySide6.QtWebEngineCore import QWebEnginePage
-            self._view.findText(text, self._view_flags() | QWebEnginePage.FindFlag.FindBackward)
+            self._find_in_view(text, self._view_flags() | QWebEnginePage.FindFlag.FindBackward)
 
     def _replace_one(self):
-        if not self._editor:
+        text = self.input.text()
+        if not self._editor or self._editor.isReadOnly() or not text:
             return
-        find_text    = self.input.text()
-        replace_text = self.replace_input.text()
         cur = self._editor.textCursor()
-        if cur.hasSelection() and cur.selectedText() == find_text:
-            cur.insertText(replace_text)
-        self._editor.find(find_text)
+        flags = self._editor_flags()
+        if cur.hasSelection():
+            match = self._editor.document().find(text, cur.selectionStart(), flags)
+            if (not match.isNull() and match.selectionStart() == cur.selectionStart()
+                    and match.selectionEnd() == cur.selectionEnd()):
+                cur.insertText(self.replace_input.text())
+                self._editor.setTextCursor(cur)
+        self._editor.find(text, flags)
 
     def _replace_all(self):
-        if not self._editor or not self.input.text():
+        text = self.input.text()
+        if not self._editor or self._editor.isReadOnly() or not text:
             return
-        find_text    = self.input.text()
-        replace_text = self.replace_input.text()
-        text  = self._editor.toPlainText()
-        # 根据大小写/全词开关构建替换模式
-        flags = re.IGNORECASE if not self._case_sensitive else 0
-        if self._whole_word:
-            pattern = r'\b' + re.escape(find_text) + r'\b'
-        else:
-            pattern = re.escape(find_text)
+        # 与查找共用 Qt 的大小写和全词规则。按原文插入路径，全部替换只需撤销一次。
+        replacement = self.replace_input.text()
+        flags = self._editor_flags()
+        doc = self._editor.document()
+        block = QTextCursor(doc)
+        block.beginEditBlock()
+        count = 0
         try:
-            new_text, count = re.subn(pattern, replace_text, text, flags=flags)
-        except re.error as ex:
-            self._win.statusBar().showMessage(f'替换失败：{ex}')
-            return
-        if count == 0:
-            self._win.statusBar().showMessage('未找到匹配项')
-            return
-        cur_pos  = self._editor.textCursor().position()
-        self._editor.setPlainText(new_text)
-        cur = self._editor.textCursor()
-        cur.setPosition(min(cur_pos, len(new_text)))
-        self._editor.setTextCursor(cur)
-        self._win.statusBar().showMessage(f'已替换 {count} 处')
+            match = doc.find(text, 0, flags)
+            while not match.isNull():
+                match.insertText(replacement)
+                count += 1
+                match = doc.find(text, match.position(), flags)
+        finally:
+            block.endEditBlock()
+        self._win.statusBar().showMessage(f'已替换 {count} 处' if count else '未找到匹配项')
 
     def apply_theme(self, theme: str):
         # #260601 Red 0.6.2 搜索栏透明，桌面穿透
         bg, fg, border, btn_border, _ = THEME_TB[theme]
         self.setStyleSheet(f"""
+            QLabel {{ color: {fg}; }}
             SearchBar {{
                 background: transparent;
                 border-top: 1px solid rgba(200,200,200,0.3);
@@ -1522,7 +1601,7 @@ class TypeRedWindow(QMainWindow):
         super().__init__()
         self._initial_file    = initial_file
         self._pre_max_geo     = None          # 最大化前保存的窗口尺寸
-        self._nav_history: list[str] = []    # 导航历史栈
+        self._nav_history: list[tuple[str, str]] = []    # 导航历史栈
         self._nav_idx     = -1
         self.theme            = 'light'
         self.current_file     = ''
@@ -1533,8 +1612,9 @@ class TypeRedWindow(QMainWindow):
         self._cached_text     = ''
         self._last_render_key = None
         self._pending_scroll_ratio = None
-        self._skip_next_watch = False
-        self._autosave_mtime  = 0.0
+        self._pending_location = None
+        self._preview_ready = False
+        self._preview_tmp = None
         self._is_xmind        = False
         self._render_worker   = None
         self._chunked_worker  = None
@@ -1543,6 +1623,7 @@ class TypeRedWindow(QMainWindow):
         self._print_tmp       = None
         self._chunked_workers: list[_ChunkedRenderWorker] = []
         self._render_generation = 0
+        self._page_generation = -1
         self._tabs: list[_TabData] = []
         self._current_tab_idx = -1
         self._app_icon        = app_icon
@@ -1693,14 +1774,27 @@ class TypeRedWindow(QMainWindow):
         self._register_shortcuts()
 
     def _nav_back(self):
-        if self._nav_idx > 0:
-            self._nav_idx -= 1
-            self.load_file(self._nav_history[self._nav_idx], _push_history=False)
+        self._go_history(self._nav_idx - 1)
 
     def _nav_forward(self):
-        if self._nav_idx < len(self._nav_history) - 1:
-            self._nav_idx += 1
-            self.load_file(self._nav_history[self._nav_idx], _push_history=False)
+        self._go_history(self._nav_idx + 1)
+
+    def _go_history(self, idx: int):
+        if 0 <= idx < len(self._nav_history):
+            path, fragment = self._nav_history[idx]
+            if self.load_file(path, _push_history=False, fragment=fragment):
+                self._nav_idx = idx
+
+    def _remember_path(self, path: str, fragment: str = ''):
+        if not path:
+            return
+        if self._nav_idx >= 0:
+            previous, anchor = self._nav_history[self._nav_idx]
+            if previous == path and (not fragment or fragment == anchor):
+                return
+        del self._nav_history[self._nav_idx + 1:]
+        self._nav_history.append((path, fragment))
+        self._nav_idx = len(self._nav_history) - 1
 
     def _toggle_maximize(self):
         if self.isMaximized():
@@ -1719,16 +1813,23 @@ class TypeRedWindow(QMainWindow):
             return self._tabs[self._current_tab_idx]
         return None
 
-    def _new_tab(self, path: str = '', text: str = '', is_xmind: bool = False) -> _TabData:
-        """新建标签页并切换到它。"""
-        td = _TabData(path=path, text=text, is_xmind=is_xmind)
-        self._tabs.append(td)
-        name = os.path.basename(path) if path else 'untitled.md'
-        idx = self.tab_bar.addTab(name)
-        self._setup_close_btn(idx)
-        self._current_tab_idx = len(self._tabs) - 1
-        self.tab_bar.setCurrentIndex(self._current_tab_idx)
-        return td
+    def _capture_tab(self):
+        td = self._tab()
+        if td is None:
+            return
+        if self._edit_mode:
+            td.cursor = self.editor.textCursor().position()
+            td.text = self.editor.toPlainText()
+        if self.view and self._preview_ready:
+            td.scroll_y = int(self.view.page().scrollPosition().y())
+
+    def _insert_tab(self, td: _TabData) -> int:
+        # addTab/removeTab 会同步发 currentChanged。数据列表和标签栏都就绪后再切换。
+        with QSignalBlocker(self.tab_bar):
+            self._tabs.append(td)
+            idx = self.tab_bar.addTab(os.path.basename(td.path) or 'untitled.md')
+            self._setup_close_btn(idx)
+        return idx
 
     def _setup_close_btn(self, idx: int):
         """给标签页 idx 添加红色圆点关闭按钮。"""
@@ -1770,90 +1871,82 @@ class TypeRedWindow(QMainWindow):
             self._current_tab_idx += 1
         self._rewire_close_btns()
 
+    def _confirm_close(self, td: _TabData) -> bool:
+        if not td.modified:
+            return True
+        name = os.path.basename(td.path) or 'untitled.md'
+        answer = QMessageBox.question(
+            self, '未保存的更改', f'「{name}」有未保存的更改，是否保存？',
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save,
+        )
+        if answer == QMessageBox.Save:
+            return self._save_tab(td)
+        return answer == QMessageBox.Discard
+
     def _close_tab(self, idx: int):
-        """关闭指定索引的标签页。"""
-        if not (0 <= idx < len(self._tabs)):
+        if not 0 <= idx < len(self._tabs):
             return
+        self._capture_tab()
         td = self._tabs[idx]
-        if td.modified:
-            ret = QMessageBox.question(
-                self, '未保存的更改',
-                f'「{os.path.basename(td.path) if td.path else "untitled.md"}」'
-                f'有未保存的更改，是否保存？',
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
-            )
-            if ret == QMessageBox.Save:
-                # 同步编辑器最新内容到 td
-                if idx == self._current_tab_idx and self._edit_mode:
-                    td.text = self.editor.toPlainText()
-                path = td.path
-                if not path:
-                    path, _ = QFileDialog.getSaveFileName(
-                        self, '保存', 'untitled.md', 'Markdown 文件 (*.md)'
-                    )
-                    if not path:
-                        return
-                try:
-                    with open(path, 'w', encoding='utf-8') as f:
-                        f.write(td.text)
-                except Exception as ex:
-                    self.statusBar().showMessage(f'保存失败：{ex}')
-                    return
-                td.path = path
-                td.modified = False
-            elif ret == QMessageBox.Cancel:
-                return
-        self._tabs.pop(idx)
-        self.tab_bar.removeTab(idx)
-        if self._tabs:
+        if not self._confirm_close(td):
+            return
+        active = td is self._tab()
+        with QSignalBlocker(self.tab_bar):
+            self._tabs.pop(idx)
+            self.tab_bar.removeTab(idx)
+            self._current_tab_idx = self.tab_bar.currentIndex()
             self._rewire_close_btns()
-            new_idx = min(idx, len(self._tabs) - 1)
-            self._switch_to_tab(new_idx)
-        else:
-            self._current_tab_idx = -1
-            self.current_file = ''
-            self._current_text = ''
-            self._modified = False
-            self._show_welcome()
-            self._update_title()
-            self._update_status_bar()
+        if not active:
+            return
+        if self._tabs:
+            self._activate_tab(self._current_tab_idx)
+            return
+        self._suspend_watcher()
+        self._preview_timer.stop()
+        self._pending_location = self._pending_scroll_ratio = None
+        self._last_render_key = None
+        self.current_file = self._current_text = self._cached_text = ''
+        self._modified = self._is_xmind = False
+        self.editor.set_text('')
+        if self._edit_mode:
+            self.toggle_edit()
+        self._show_welcome()
+        self._update_title()
+        self._update_status_bar()
 
     def _on_tab_changed(self, idx: int):
-        """QTabBar.currentChanged 信号。"""
-        if idx < 0 or idx >= len(self._tabs):
-            return
-        self._switch_to_tab(idx)
+        if 0 <= idx < len(self._tabs) and idx != self._current_tab_idx:
+            self._capture_tab()
+            self._activate_tab(idx)
 
-    def _switch_to_tab(self, idx: int):
-        """保存当前标签状态，切到目标标签。"""
-        # 保存当前
-        old = self._tab()
-        if old is not None:
-            old.text = self.editor.toPlainText() if self._edit_mode else self._current_text
-            old.modified = self._modified
-            old.nav_history = self._nav_history[:]
-            old.nav_idx = self._nav_idx
-
+    def _activate_tab(self, idx: int, fragment: str = '', push_history: bool = True):
+        """仅从目标标签恢复内容。删除标签后旧索引可能已经属于另一份文档。"""
         self._suspend_watcher()
+        self._preview_timer.stop()
+        with QSignalBlocker(self.tab_bar):
+            self.tab_bar.setCurrentIndex(idx)
         self._current_tab_idx = idx
         td = self._tabs[idx]
         self.current_file = td.path
-        self._current_text = td.text
+        self._current_text = self._cached_text = td.text
         self._modified = td.modified
         self._is_xmind = td.is_xmind
-        if td.path and td.path not in self._watcher.files() and not td.is_xmind:
-            self._watcher.addPath(td.path)
-        self._nav_history = td.nav_history[:]
-        self._nav_idx = td.nav_idx
-
+        self._resume_watcher()
+        if push_history:
+            self._remember_path(td.path, fragment)
         if self._edit_mode:
             self.editor.set_text(td.text)
-        self._cached_text = td.text
+            cursor = self.editor.textCursor()
+            cursor.setPosition(min(td.cursor, self.editor.document().characterCount() - 1))
+            self.editor.setTextCursor(cursor)
         self.editor.setReadOnly(td.is_xmind)
-
+        self._pending_location = (fragment, td.scroll_y)
+        self._pending_scroll_ratio = None
         self._update_preview()
         self._update_title()
         self._update_status_bar()
+        if td.disk_hash is not None:
+            self._on_file_changed(td.path)
 
     def _apply_tab_theme(self, theme: str):
         _, fg, border, _, _ = THEME_TB[theme]
@@ -1943,13 +2036,11 @@ class TypeRedWindow(QMainWindow):
     def _init_view(self):
         """懒加载 WebView 并显示初始内容（命令行文件 > 恢复文件 > 欢迎页）。"""
         self._ensure_view()
-        if self._initial_file:
-            self.load_file(self._initial_file)
-        elif self._restore_last:
-            self.load_file(self._restore_last)
-        elif self.current_file:
-            self._update_preview()
-        else:
+        # 延迟启动期间可能已经拖入文件或新建草稿。
+        if self._tab() is not None:
+            return
+        path = self._initial_file or self._restore_last
+        if not path or not self.load_file(path):
             self._show_welcome()
 
     # ── 状态持久化 ────────────────────────────────────────────────────────────
@@ -1988,44 +2079,15 @@ class TypeRedWindow(QMainWindow):
         self._settings.setValue('last_file', self.current_file)
 
     def closeEvent(self, e):
-        # 先把编辑器最新内容同步到当前标签
-        cur = self._tab()
-        if cur is not None and self._edit_mode:
-            cur.text = self.editor.toPlainText()
-            cur.modified = self._modified
-
-        # 收集所有未保存的标签
-        unsaved = [i for i, td in enumerate(self._tabs) if td.modified]
-        if not unsaved:
-            self._save_state()
-            self._stop_chunked_workers()
-            super().closeEvent(e)
-            return
-
-        # 逐个询问
-        for idx in unsaved:
-            td = self._tabs[idx]
-            name = os.path.basename(td.path) if td.path else 'untitled.md'
-            ret = QMessageBox.question(
-                self, '未保存的更改',
-                f'「{name}」有未保存的更改，是否保存？',
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
-                QMessageBox.Save,
-            )
-            if ret == QMessageBox.Save:
-                if idx != self._current_tab_idx:
-                    self._switch_to_tab(idx)
-                self.save_file()
-                if self._modified:
-                    e.ignore()
-                    return
-            elif ret == QMessageBox.Cancel:
+        self._capture_tab()
+        for td in self._tabs:
+            if not self._confirm_close(td):
                 e.ignore()
                 return
-            # Discard → 继续下一个
-
         self._save_state()
         self._stop_chunked_workers()
+        if self._preview_tmp:
+            _cleanup_typered_tmp(self._preview_tmp)
         super().closeEvent(e)
 
 
@@ -2078,10 +2140,16 @@ class TypeRedWindow(QMainWindow):
         QShortcut(QKeySequence('Ctrl+S'),       self).activated.connect(self.save_file)
         QShortcut(QKeySequence('Ctrl+Shift+S'), self).activated.connect(self._save_as_file)
         QShortcut(QKeySequence('Ctrl+Shift+T'), self).activated.connect(self._insert_table_dialog)
-        QShortcut(QKeySequence('Escape'),       self).activated.connect(self.search_bar.hide_bar)
+        QShortcut(QKeySequence('Escape'),       self).activated.connect(self._escape)
         QShortcut(QKeySequence('Ctrl+G'),       self).activated.connect(self._goto_line)
         QShortcut(QKeySequence('Alt+Left'),     self).activated.connect(self._nav_back)
         QShortcut(QKeySequence('Alt+Right'),    self).activated.connect(self._nav_forward)
+
+    def _escape(self):
+        if self.view:
+            self.view.page().runJavaScript("document.querySelector('#img-overlay.active')?.click()")
+        if self.search_bar.isVisible():
+            self.search_bar.hide_bar()
 
     def _toggle_search(self):
         if self._edit_mode:
@@ -2091,13 +2159,13 @@ class TypeRedWindow(QMainWindow):
         self.search_bar.show_bar(replace_mode=False)
 
     def _toggle_replace(self):
-        if not self._edit_mode:
+        if not self._edit_mode or self.editor.isReadOnly():
             return
         self.search_bar.set_target(self.editor)
         self.search_bar.show_bar(replace_mode=True)
 
     def _insert_table_dialog(self):
-        if not self._edit_mode:
+        if not self._edit_mode or self.editor.isReadOnly():
             return
         dlg = QDialog(self)
         dlg.setWindowTitle('插入表格')
@@ -2157,22 +2225,15 @@ class TypeRedWindow(QMainWindow):
                 super().__init__(parent)
                 self._win = win
             def acceptNavigationRequest(self, url, nav_type, _is_main):
-                if nav_type == QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
-                    path = url.toLocalFile()
-                    if path:
-                        fragment = url.fragment()
-                        if fragment and os.path.normpath(path) == self._win.current_file:
-                            js = f'(function(){{var e=document.getElementById("{fragment}");if(e)e.scrollIntoView({{behavior:"smooth"}})}})();'
-                            QTimer.singleShot(0, lambda s=js: self._win.view.page().runJavaScript(s))
-                            return False
-                        QTimer.singleShot(0, lambda p=path: self._win.load_file(p))
-                        return False
-                    if url.scheme() in ('http', 'https'):
-                        QTimer.singleShot(0, lambda u=url: QDesktopServices.openUrl(u))
-                        return False
-                return True
+                if nav_type != QWebEnginePage.NavigationType.NavigationTypeLinkClicked:
+                    return True
+                # 禁止浏览器自行替换预览。等本次导航回调返回后再切标签。
+                target = QUrl(url)
+                QTimer.singleShot(0, self._win, lambda: self._win._follow_link(target))
+                return False
         self.view = QWebEngineView()
         self.view.setPage(_Page(self, self.view))
+        self.view.loadFinished.connect(self._preview_loaded)
         self.view.setAcceptDrops(False)
         self._drag_filter = DragFilter(self)
         self.view.installEventFilter(self._drag_filter)
@@ -2184,6 +2245,45 @@ class TypeRedWindow(QMainWindow):
         self._welcome_page = None
         self.search_bar.set_view(self.view)
 
+    def _follow_link(self, url: QUrl):
+        if url.isLocalFile():
+            path = url.toLocalFile()
+            if path.lower().endswith(Editor._IMG_EXTS):
+                src = json.dumps(url.toString(QUrl.FullyEncoded))
+                self.view.page().runJavaScript(f'window.typeRedImage?.({src})')
+            else:
+                self.load_file(path, fragment=url.fragment(QUrl.FullyDecoded))
+        elif url.scheme() in ('http', 'https', 'mailto'):
+            QDesktopServices.openUrl(url)
+        else:
+            self.statusBar().showMessage('无法打开此类链接', 5000)
+
+    def _preview_loaded(self, ok: bool):
+        # 上一页可能在下一份长文的后台渲染期间才加载完成。
+        if not ok or self._page_generation != self._render_generation:
+            return
+        self._preview_ready = True
+        self._restore_location()
+        query = self.search_bar.input.text()
+        if query and self.search_bar.isVisible() and not self._edit_mode:
+            self.search_bar._search(query)
+
+    def _restore_location(self):
+        if not self._preview_ready:
+            return
+        if self._pending_location is None:
+            self._sync_preview_scroll()
+            return
+        fragment, y = self._pending_location
+        self._pending_location = self._pending_scroll_ratio = None
+        if fragment:
+            self.view.page().runJavaScript(f'window.typeRedJump?.({json.dumps(fragment)})')
+        elif y > 0:
+            self.view.page().runJavaScript(
+                f'if (document.body.scrollHeight - innerHeight < {y}) window.typeRedLoadAll?.();'
+                f'window.scrollTo(0, {y});'
+            )
+
     def _load_welcome_md(self) -> str:
         try:
             with open(os.path.join(BASE_DIR, 'frontend', 'welcome.md'), encoding='utf-8') as f:
@@ -2194,6 +2294,7 @@ class TypeRedWindow(QMainWindow):
 
     def _show_welcome(self):
         self._render_generation += 1
+        self._loading_overlay.hide()
         welcome_md = self._load_welcome_md()
         if not welcome_md:
             return
@@ -2201,8 +2302,7 @@ class TypeRedWindow(QMainWindow):
         if self.view is None:
             return
         body, toc = render_markdown(welcome_md)
-        self.view.setHtml(build_page(body, toc, self.theme, APP_NAME),
-                          QUrl(f'file:///{BASE_DIR}/'))
+        self._set_page_html(build_page(body, toc, self.theme, APP_NAME))
 
     # ── 文件监听器辅助 ────────────────────────────────────────────────────────
 
@@ -2211,7 +2311,7 @@ class TypeRedWindow(QMainWindow):
             self._watcher.removePath(self.current_file)
 
     def _resume_watcher(self):
-        if self.current_file and self.current_file not in self._watcher.files():
+        if self.current_file and not self._is_xmind and self.current_file not in self._watcher.files():
             self._watcher.addPath(self.current_file)
 
     # ── 文件操作 ──────────────────────────────────────────────────────────────
@@ -2224,272 +2324,176 @@ class TypeRedWindow(QMainWindow):
         if path:
             self.load_file(path)
 
-    def load_file(self, path: str, _push_history: bool = True):
-        path = os.path.normpath(path)
-        if not os.path.isfile(path):
-            self.statusBar().showMessage(f'文件不存在：{path}')
-            return
+    def _find_tab(self, path: str) -> int | None:
+        key = os.path.normcase(os.path.abspath(path))
+        return next((i for i, td in enumerate(self._tabs)
+                     if td.path and os.path.normcase(td.path) == key), None)
 
-        # 标签页：已打开则切过去
-        norm = os.path.normcase(path)
-        for i, td in enumerate(self._tabs):
-            if td.path and os.path.normcase(td.path) == norm:
-                self.tab_bar.setCurrentIndex(i)
-                return
-
-        # 保存当前标签状态
-        old = self._tab()
-        if old is not None:
-            old.text = self.editor.toPlainText() if self._edit_mode else self._current_text
-            old.modified = self._modified
-            old.nav_history = self._nav_history[:]
-            old.nav_idx = self._nav_idx
-
-        # 复用 untitled 空标签或新建
-        reuse = (old is not None and not old.path and not old.modified)
-        if not reuse:
-            td = self._new_tab()
+    def load_file(self, path: str, _push_history: bool = True, *, fragment: str = '') -> bool:
+        path = os.path.abspath(path)
+        idx = self._find_tab(path)
+        if idx is not None:
+            if idx == self._current_tab_idx:
+                if fragment:
+                    self._pending_location = (fragment, 0)
+                    self._restore_location()
+                return True
+            self._capture_tab()
         else:
-            td = old
-
-        ext = os.path.splitext(path)[1].lower()
-        if ext == '.xmind':
-            text = _xmind_to_markdown(path)
-            if not text:
-                if not reuse:
-                    self._close_tab(self._current_tab_idx)
-                self.statusBar().showMessage('无法解析 XMind 文件')
-                return
-            td.is_xmind = True
-        else:
+            # 先读完并校验，再创建标签。失败时不改变正在编辑的文档或历史。
             try:
-                with open(path, encoding='utf-8-sig') as f:
-                    text = f.read()
-            except UnicodeDecodeError:
-                try:
-                    with open(path, encoding='gbk', errors='replace') as f:
-                        text = f.read()
-                except OSError as ex:
-                    self.statusBar().showMessage(f'打开失败：{ex}')
-                    return
-            except OSError as ex:
-                self.statusBar().showMessage(f'打开失败：{ex}')
-                return
-            td.is_xmind = False
-
-        # 在存储/渲染前一次性完成 emoji 短代码替换，避免每次渲染重复处理
-        text = emoji.emojize(text, language='alias')
-
-        self._suspend_watcher()
-        if path not in self._watcher.files() and not td.is_xmind:
-            self._watcher.addPath(path)
-
-        td.path   = path
-        td.text   = text
-        td.modified = False
-        if _push_history:
-            td.nav_history = td.nav_history[:td.nav_idx + 1]
-            if not td.nav_history or td.nav_history[-1] != path:
-                td.nav_history.append(path)
-            td.nav_idx = len(td.nav_history) - 1
-
-        # 读取到实例变量（下游方法依赖这些）
-        self.current_file  = path
-        self._current_text = text
-        self._modified     = False
-        self._is_xmind     = td.is_xmind
-        self._nav_history  = td.nav_history[:]
-        self._nav_idx      = td.nav_idx
-
-        if self._edit_mode:
-            self.editor.set_text(text)
-        self._cached_text = text
-        self.editor.setReadOnly(td.is_xmind)
-
-        self._update_preview()
-        self._update_title()
-        self._update_tab_name()
-        self._update_status_bar()
+                td = _read_document(path)
+            except (OSError, ValueError) as ex:
+                self.statusBar().showMessage(f'打开失败：{ex}', 6000)
+                return False
+            self._capture_tab()
+            old = self._tab()
+            if old and not old.path and not old.modified and not old.text:
+                idx = self._current_tab_idx
+                self._tabs[idx] = td
+            else:
+                idx = self._insert_tab(td)
+        self._activate_tab(idx, fragment, _push_history)
         self._add_recent(path)
+        return True
 
     def save_file(self):
-        if not self._edit_mode:
-            return
-        if self._is_xmind:
-            self.statusBar().showMessage('XMind 导入内容为只读，请使用另存为导出 Markdown')
-            return
-        # 无当前文件则另存为
-        if not self.current_file:
-            self._save_as_file()
-            return
-        text = self.editor.toPlainText()
-        try:
-            self._suspend_watcher()
-            _atomic_write(self.current_file, text)
-        except Exception as ex:
-            self._resume_watcher()
-            self.statusBar().showMessage(f'保存失败：{ex}')
-            return
-        self._resume_watcher()
-        self._current_text = text
-        self._modified     = False
         td = self._tab()
-        if td:
-            td.text = text
-            td.modified = False
-        self._update_title()
-        self._update_status_bar()
-        self.statusBar().showMessage(f'已保存：{os.path.basename(self.current_file)}')
-        self._toast.show_message(f'已保存：{os.path.basename(self.current_file)}')
+        if td is None:
+            return False
+        self._capture_tab()
+        return self._save_tab(td)
 
     def _save_as_file(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, '另存为', self.current_file or 'untitled.md', 'Markdown 文件 (*.md)'
-        )
-        if not path:
-            return False
-        if self._is_xmind and os.path.splitext(path)[1].lower() == '.xmind':
-            path += '.md'
-        old_file = self.current_file
-        old_is_xmind = self._is_xmind
-        self._suspend_watcher()
-        self.current_file = path
-        text = self.editor.toPlainText() if self._edit_mode else self._current_text
-        try:
-            with open(path, 'w', encoding='utf-8') as f:
-                f.write(text)
-        except Exception as ex:
-            self.current_file = old_file
-            self._is_xmind = old_is_xmind
-            self._resume_watcher()
-            self.statusBar().showMessage(f'保存失败：{ex}')
-            return False
-        #260930 Red addPath 对不存在的路径不生效，必须等文件写出来后再挂监听
-        if path not in self._watcher.files():
-            self._watcher.addPath(path)
-        self._current_text = text
-        self._modified     = False
         td = self._tab()
-        if td:
-            td.path = path
-            td.text = text
-            td.modified = False
-            td.is_xmind = False
-        self._cached_text = text
-        self._is_xmind = False
-        self.editor.setReadOnly(False)
-        self._last_render_key = None
-        self._update_title()
-        self._update_tab_name()
-        self._add_recent(path)
-        self._update_status_bar()
-        self._update_preview()
-        self.statusBar().showMessage(f'已保存：{path}')
-        self._toast.show_message(f'已保存：{os.path.basename(path)}')
+        if td is None:
+            return False
+        self._capture_tab()
+        return self._save_tab(td, save_as=True)
+
+    def _save_tab(self, td: _TabData, *, save_as=False, automatic=False) -> bool:
+        active = td is self._tab()
+        path = td.path
+        if td.is_xmind and not save_as:
+            self.statusBar().showMessage('XMind 为只读，请使用另存为导出 Markdown', 5000)
+            return False
+        if save_as or not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self, '另存为', td.path or 'untitled.md', 'Markdown 文件 (*.md);;文本文件 (*.txt)'
+            )
+            if not path:
+                return False
+            if not os.path.splitext(path)[1] or path.lower().endswith('.xmind'):
+                path += '.md'
+                if os.path.exists(path):
+                    self.statusBar().showMessage('补全扩展名后文件已存在，请指定完整文件名', 6000)
+                    return False
+            if not path.lower().endswith(SUPPORTED_EXTS):
+                self.statusBar().showMessage('请选择 Markdown 或文本文件名', 6000)
+                return False
+            path = os.path.abspath(path)
+            other = self._find_tab(path)
+            if other is not None and self._tabs[other] is not td:
+                self.statusBar().showMessage('目标已在其他标签中打开，请另选文件', 6000)
+                return False
+        same = bool(td.path) and os.path.normcase(path) == os.path.normcase(td.path)
+        if same and not td.modified:
+            return True
+        encoding = td.encoding if same else 'utf-8'
+        try:
+            expected = td.disk_hash if same else (
+                _disk_hash(Path(path).read_bytes()) if os.path.exists(path) else None
+            )
+            data = td.text.replace('\n', td.newline).encode(encoding)
+            signature = _atomic_write(path, data, expected)
+        except _ExternalChange:
+            self._warn_external(td)
+            return False
+        except (OSError, UnicodeError) as ex:
+            self.statusBar().showMessage(f'保存失败：{ex}。可用 Ctrl+Shift+S 另存为 UTF-8', 8000)
+            return False
+
+        if active:
+            self._suspend_watcher()
+        td.path = path
+        td.disk_hash = signature
+        td.encoding = encoding
+        td.modified = td.is_xmind = False
+        if not same:
+            self._add_recent(path)
+        if active:
+            self.current_file = path
+            self._current_text = self._cached_text = td.text
+            self._modified = self._is_xmind = False
+            self._resume_watcher()
+            self.editor.setReadOnly(False)
+            if not same:
+                self._remember_path(path)
+                self._update_preview()
+            self._update_title()
+            self._update_status_bar()
+        else:
+            idx = next(i for i, item in enumerate(self._tabs) if item is td)
+            self.tab_bar.setTabText(idx, os.path.basename(path))
+        label = '自动保存' if automatic else '已保存'
+        message = f'{label}：{os.path.basename(path)}'
+        self.statusBar().showMessage(message, 2000)
+        if not automatic:
+            self._toast.show_message(message)
         return True
 
     def _new_file(self):
-        """新建空白 untitled 标签页，自动切编辑模式。"""
-        td = self._tab()
-        if td is not None:
-            td.text = self.editor.toPlainText() if self._edit_mode else self._current_text
-            td.modified = self._modified
-            if td.modified:
-                ret = QMessageBox.question(
-                    self, '未保存的更改',
-                    f'「{os.path.basename(td.path) if td.path else "untitled.md"}」'
-                    f'有未保存的更改，是否保存？',
-                    QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
-                )
-                if ret == QMessageBox.Save:
-                    self.save_file()
-                    if self._modified:
-                        return
-                elif ret == QMessageBox.Cancel:
-                    return
-
-        self._suspend_watcher()
-        td = self._new_tab(text='')
-        self.current_file  = ''
-        self._current_text = ''
-        self._modified     = False
-        self._is_xmind     = False
-        self._cached_text = ''
-        self._last_render_key = None
-
-        self._edit_mode = True
-        self.editor.set_text('')
-        self.editor.setReadOnly(False)
-        self.editor.setVisible(True)
-        self.splitter.setSizes([self.width() // 2, self.width() // 2])
+        self._capture_tab()
+        self._activate_tab(self._insert_tab(_TabData()))
+        if not self._edit_mode:
+            self.toggle_edit()
         self.editor.setFocus()
-        self.titlebar.set_edit_active(True)
-        self._update_title()
-        self._update_tab_name()
-        self._update_status_bar()
-        self._update_preview()
-        self._reposition_cat()
-        self._cat_movie.start()
 
     def _reload_from_disk(self):
-        if self.current_file:
-            self.load_file(self.current_file)
+        old = self._tab()
+        if not old or not old.path:
+            return
+        if old.modified:
+            answer = QMessageBox.question(
+                self, '重新加载', '放弃本页未保存的修改，读取磁盘上的最新内容？',
+                QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Cancel,
+            )
+            if answer != QMessageBox.Discard:
+                return
+        try:
+            fresh = _read_document(old.path)
+        except (OSError, ValueError) as ex:
+            self.statusBar().showMessage(f'重新加载失败：{ex}', 6000)
+            return
+        self._capture_tab()
+        fresh.cursor, fresh.scroll_y = old.cursor, old.scroll_y
+        self._tabs[self._current_tab_idx] = fresh
+        self._activate_tab(self._current_tab_idx, push_history=False)
+        self.statusBar().showMessage('已从磁盘重新加载', 2000)
 
     def _autosave(self):
-        if not (self._edit_mode and self._modified and self.current_file):
+        if QApplication.activeModalWidget() is not None:
             return
-        text = self.editor.toPlainText()
-        try:
-            self._suspend_watcher()
-            _atomic_write(self.current_file, text)
-        except Exception as ex:
-            self._resume_watcher()
-            #260930 Red 自动保存失败不再静默吞掉，至少给一条可见提示
-            self.statusBar().showMessage(f'自动保存失败：{ex}', 4000)
-            return
-        self._resume_watcher()
-        self._skip_next_watch = True
-        try:
-            self._autosave_mtime = os.path.getmtime(self.current_file)
-        except OSError:
-            self._autosave_mtime = 0.0
-        self._current_text = text
-        self._modified = False
         td = self._tab()
-        if td:
-            td.text = text
-            td.modified = False
-        self._update_title()
-        self.statusBar().showMessage(
-            f'自动保存：{os.path.basename(self.current_file)}', 2000
-        )
+        if self._edit_mode and td and td.modified and td.path and not td.is_xmind:
+            self._capture_tab()
+            self._save_tab(td, automatic=True)
+
+    def _warn_external(self, td: _TabData):
+        hint = '已暂停写入。Ctrl+Shift+S 另存草稿，Ctrl+R 重新加载' if td.modified else 'Ctrl+R 重新加载'
+        self.statusBar().showMessage(f'{os.path.basename(td.path)} 已被外部修改或移除，{hint}', 10000)
 
     def _on_file_changed(self, path: str):
-        if path != self.current_file or not os.path.isfile(path):
+        td = self._tab()
+        if not td or td.path != path or td.disk_hash is None:
             return
-        if self._modified:
-            return
-        # 跳过 autosave 自身触发的变更
-        if self._skip_next_watch:
-            self._skip_next_watch = False
-            if path not in self._watcher.files():
-                self._watcher.addPath(path)
-            return
-        # 防止 autosave 后外部修改被跳过：基于修改时间判断
+        self._resume_watcher()
         try:
-            current_mtime = os.path.getmtime(path)
+            if _disk_hash(Path(path).read_bytes()) == td.disk_hash:
+                return
         except OSError:
-            return
-        if current_mtime <= self._autosave_mtime:
-            if path not in self._watcher.files():
-                self._watcher.addPath(path)
-            return
-        # 显示提示而非静默覆盖
-        if path not in self._watcher.files():
-            self._watcher.addPath(path)
-        self.statusBar().showMessage(
-            '文件已被外部修改 — Ctrl+R 刷新', 8000
-        )
+            pass
+        self._warn_external(td)
 
     # ── 编辑模式 ──────────────────────────────────────────────────────────────
 
@@ -2499,6 +2503,8 @@ class TypeRedWindow(QMainWindow):
             self.statusBar().showMessage('XMind 导入内容为只读，请使用另存为导出 Markdown')
             return
         if not self._edit_mode:
+            if self._tab() is None:
+                self._activate_tab(self._insert_tab(_TabData()))
             self._edit_mode = True
             self.editor.set_text(self._current_text)  # 无文件时为空白
             self._cached_text = self._current_text
@@ -2595,7 +2601,7 @@ class TypeRedWindow(QMainWindow):
 
     def _sync_preview_scroll(self):
         ratio = self._pending_scroll_ratio
-        if ratio is None:
+        if ratio is None or not self._preview_ready:
             return
         self._pending_scroll_ratio = None
         if not self.view:
@@ -2624,6 +2630,7 @@ class TypeRedWindow(QMainWindow):
             text = self._current_text
         if not text and not self.current_file:
             self._render_generation += 1
+            self._loading_overlay.hide()
             self._last_render_key = None
             if self.view:
                 self._set_page_html(build_page('', '', self.theme, APP_NAME))
@@ -2639,9 +2646,14 @@ class TypeRedWindow(QMainWindow):
             len(text), _content_fingerprint(text),
         )
         if key == self._last_render_key:
-            self._sync_preview_from_cursor()
+            if self._pending_location is not None:
+                self._restore_location()
+            else:
+                self._sync_preview_from_cursor()
             return
+        changed_document = self._last_render_key is None or self._last_render_key[1] != document_key
         self._last_render_key = key
+        self._preview_ready = False
         self._render_generation += 1
         request_id = self._render_generation
         if self._edit_mode:
@@ -2659,25 +2671,30 @@ class TypeRedWindow(QMainWindow):
         #   中文件 50K-256K → 同步分块渲染（首屏快）
         #   大文件 >256KB  → 后台线程分块渲染（UI 不冻结）
         if len(text) > 256 * 1024:
+            if changed_document:
+                # 新文件异步渲染期间，旧预览中的链接不应再可见或可点。
+                self.view.page().runJavaScript("if (document.body) document.body.style.visibility = 'hidden'")
             self._start_chunked_async_render(text, title, request_id)
-        elif len(text) > CHUNK_THRESHOLD:
-            try:
+            return
+        try:
+            if len(text) > CHUNK_THRESHOLD:
                 body, remaining, toc = render_chunked(text, initial_chunks=CHUNK_INITIAL)
-            except Exception as ex:
-                self._last_render_key = None
-                self._loading_overlay.hide()
-                self.statusBar().showMessage(f'渲染失败：{ex}')
-                return
-            self._apply_chunked_result(body, remaining, toc, title)
-        else:
-            try:
+                self._apply_chunked_result(body, remaining, toc, title)
+            else:
                 body, toc = render_markdown(text)
-            except Exception as ex:
-                self._last_render_key = None
-                self._loading_overlay.hide()
-                self.statusBar().showMessage(f'渲染失败：{ex}')
-                return
-            self._apply_render_result(body, toc, title)
+                self._apply_render_result(body, toc, title)
+        except Exception as ex:
+            self._preview_failed(ex)
+
+    def _preview_failed(self, error: Exception):
+        self._last_render_key = None
+        self._loading_overlay.hide()
+        self._preview_ready = False
+        self._pending_location = self._pending_scroll_ratio = None
+        message = f'渲染失败：{error}'
+        self.statusBar().showMessage(message)
+        self._page_generation = self._render_generation
+        self.view.setHtml(f'<meta charset="utf-8"><p>{html.escape(message)}</p>')
 
     def _start_chunked_async_render(self, text: str, title: str, request_id: int):
         """后台线程分块渲染，避免大文件阻塞 UI。"""
@@ -2726,30 +2743,26 @@ class TypeRedWindow(QMainWindow):
 
     def _set_page_html(self, page_html: str):
         """统一 setHtml / load 分发，处理 Chromium 2MB 限制。"""
+        self._preview_ready = False
+        self._page_generation = self._render_generation
         try:
+            # 文件自身作为基址，既能解析相对资源，也能正确解析 #章节。
+            base_url = QUrl.fromLocalFile(self.current_file or os.path.join(BASE_DIR, 'welcome.md'))
+            if self._preview_tmp:
+                _cleanup_typered_tmp(self._preview_tmp)
+                self._preview_tmp = None
             if len(QUrl.toPercentEncoding(page_html)) > MAX_SET_HTML_ENCODED_BYTES:
-                if self.current_file:
-                    base_dir = os.path.dirname(self.current_file).replace('\\', '/')
-                    base_tag = f'<base href="file:///{base_dir}/">'
-                else:
-                    base_tag = f'<base href="file:///{BASE_DIR}/">'
-                page_html = page_html.replace('<head>', f'<head>{base_tag}', 1)
-                tmp = _TMP_PREVIEW
-                _cleanup_typered_tmp(tmp)
-                with open(tmp, 'w', encoding='utf-8') as f:
-                    f.write(page_html)
-                self.view.load(QUrl.fromLocalFile(tmp))
+                base = html.escape(base_url.toString(QUrl.FullyEncoded), quote=True)
+                page_html = page_html.replace('<head>', f'<head><base href="{base}">', 1)
+                with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.html',
+                                                 prefix='typered-', delete=False) as tmp:
+                    self._preview_tmp = tmp.name
+                    tmp.write(page_html)
+                self.view.load(QUrl.fromLocalFile(self._preview_tmp))
             else:
-                if self.current_file:
-                    base_url = QUrl.fromLocalFile(os.path.dirname(self.current_file) + '/')
-                else:
-                    base_url = QUrl(f'file:///{BASE_DIR}/')
                 self.view.setHtml(page_html, base_url)
         except Exception as ex:
-            self.statusBar().showMessage(f'渲染失败：{ex}')
-            return
-        if self._pending_scroll_ratio is not None:
-            QTimer.singleShot(120, self._sync_preview_scroll)
+            self._preview_failed(ex)
 
     def _on_chunked_render_done(self, request_id: int, body: str, remaining: str, toc: str):
         """后台分块渲染完成，自动读取标题。"""
