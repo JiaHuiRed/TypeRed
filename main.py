@@ -1557,10 +1557,8 @@ class TypeRedWindow(QMainWindow):
                 td.progress = round(100 * bar.value() / max(1, bar.maximum()))
             td.cursor = self.editor.textCursor().position()
             td.text = self.editor.toPlainText()
-        if self.view and self._preview_ready:
-            td.scroll_y = int(self.view.page().scrollPosition().y())
-            if not td.scroll_y and not td.anchor:
-                td.progress = 0
+        if self._preview_ready and not td.scroll_y and not td.anchor:
+            td.progress = 0
 
     def _insert_tab(self, td: _TabData) -> int:
         # addTab/removeTab 会同步发 currentChanged。数据列表和标签栏都就绪后再切换。
@@ -2753,14 +2751,16 @@ class TypeRedWindow(QMainWindow):
 
         def remember(value):
             if td is self._tab() and generation == self._render_generation and isinstance(value, str):
-                parts = value.split('|', 3)
-                if len(parts) != 4 or not parts[0].isdigit():
+                parts = value.split('|', 4)
+                if len(parts) != 5 or not parts[0].isdigit() or not parts[1].isdigit():
                     return
-                width, value, slug, percent = parts
+                width, y, value, slug, percent = parts
                 # 分屏切换时 Chromium 可能仍按上一帧宽度排版。此时沿用像素位置，
                 # 避免同一个滚动高度在新布局下被解释成另一段文字。
                 if abs(int(width) - self.view.width() * self.view.devicePixelRatioF()) > 3:
                     return
+                # 和段落、进度一起取样。关闭时再读 Qt 的滚动位置可能拿到上一帧。
+                td.scroll_y = int(y)
                 if percent.isdigit():
                     td.progress = int(percent)
                     self._progress.setText(f'阅读 {percent}%    ')
@@ -2772,14 +2772,19 @@ class TypeRedWindow(QMainWindow):
                     td.anchor = None
 
         self.view.page().runJavaScript(
-            "[Math.round(innerWidth * devicePixelRatio), "
+            "[Math.round(innerWidth * devicePixelRatio), Math.max(0, Math.floor(scrollY)), "
             "window.typeRedReadingPosition?.(), window.typeRedSection?.(), "
             f"window.typeRedProgress?.({self._line_count})].join('|')", 0, remember)
 
     def _preview_scrolled(self, position=None):
-        if self._preview_ready and self._tab():
+        td = self._tab()
+        if self._preview_ready and td is not None:
             if position is not None:
-                self._tab().anchor = None
+                y = max(0, int(position.y()))
+                # 同一高度的 Qt 信号可能晚于网页取样，保留已确认的段落。
+                if y != td.scroll_y:
+                    td.scroll_y = y
+                    td.anchor = None
             self._position_timer.start()
         if self._edit_mode and self._preview_ready and self._pending_source_line is None:
             self._sync_serial += 1

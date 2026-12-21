@@ -4,6 +4,7 @@ import os
 from unittest.mock import patch
 
 from test_documents import WindowCase, main, QTest, Qt, QTextCursor, QMessageBox
+from PySide6.QtCore import QPointF
 
 
 class Resume(WindowCase):
@@ -50,6 +51,20 @@ class Resume(WindowCase):
         self.until(lambda: self.w._tab().progress == 0)
         self.w._close_tab(0)
         self.assertFalse(self.w._reading_positions())
+
+    def test_return_to_top_ignores_stale_scroll_position_on_close(self):
+        self.book()
+        self.scroll(122)
+        w = self.w
+        previous = QPointF(0, self.js('scrollY'))
+        self.assertGreater(previous.y(), 0)
+        self.js('scrollTo(0, 0)')
+        w._remember_location()
+        self.until(lambda: w._tab().progress == 0 and w._tab().anchor is None)
+        # Chromium has sampled the top while Qt still reports the preceding frame.
+        with patch.object(w.view.page(), 'scrollPosition', return_value=previous):
+            w._close_tab(0)
+        self.assertFalse(w._reading_positions())
 
     def test_source_cursor_and_inactive_close(self):
         path = self.book()
@@ -281,6 +296,19 @@ class Resume(WindowCase):
         count = self.js("document.querySelectorAll('#content p').length")
         self.js('for(let i=0; i<12; ++i) typeRedScrollToLine(20+i,0)')
         self.assertEqual(self.js("document.querySelectorAll('#content p').length"), count)
+
+    def test_delayed_scroll_signal_at_sampled_height_keeps_anchor(self):
+        self.book()
+        self.scroll(100)
+        td = self.w._tab()
+        expected = td.anchor
+        y = td.scroll_y
+        self.assertGreater(y, 0)
+        self.w._preview_scrolled(QPointF(0, y))
+        self.assertEqual(td.anchor, expected)
+        self.w._preview_scrolled(QPointF(0, y + 100))
+        self.assertIsNone(td.anchor)
+        self.assertEqual(td.scroll_y, y + 100)
 
     def test_old_split_width_cannot_overwrite_the_reading_anchor(self):
         self.book()
