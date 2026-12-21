@@ -21,7 +21,7 @@ from PySide6.QtWebEngineWidgets import QWebEngineView  # initialize before QAppl
 import main
 
 
-class Documents(unittest.TestCase):
+class WindowCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication(["TypeRed-tests"])
@@ -32,9 +32,9 @@ class Documents(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve() / "文档 #1"
         self.root.mkdir()
-        settings = QSettings(str(self.root / "test.ini"), QSettings.IniFormat)
+        self.settings = settings = QSettings(str(self.root / "test.ini"), QSettings.IniFormat)
         with patch.object(main, "QSettings", return_value=settings):
-            self.w = main.TypeRedWindow(main.make_app_icon())
+            self.w = main.TypeRedWindow(main.make_app_icon(), recovery_dir=self.root / "drafts")
         self.w.resize(1100, 690)
         self.w.show()
         self.w._autosave_timer.stop()
@@ -68,6 +68,8 @@ class Documents(unittest.TestCase):
         self.until(lambda: self.w._preview_ready and
                    self.js("document.querySelector('#content h1')?.textContent") == heading + "¶")
 
+
+class Documents(WindowCase):
     def test_linked_images_and_attachments_stay_out_of_editor(self):
         img = QImage(48, 24, QImage.Format_RGB32)
         img.fill(Qt.red)

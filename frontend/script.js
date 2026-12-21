@@ -1,5 +1,5 @@
 /* author Red */
-/* TypeRed — Markdown Reader & Editor v0.8.4 — 事件委托版 */
+/* TypeRed — Markdown Reader & Editor v0.9.0 — 事件委托版 */
 /* 使用事件委托支持动态加载的内容块 */
 
 (function() {
@@ -33,6 +33,136 @@
     if (id) window.typeRedJump(id, scrollOpts);
     else window.scrollTo(0, 0);
   });
+
+  // 块与源文件行的对应关系同时用于分屏、书签和进度恢复。
+  let editorTarget = null;
+  function nearest(blocks, before) {
+    let lo = 0, hi = blocks.length;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (before(blocks[mid])) lo = mid;
+      else hi = mid;
+    }
+    return blocks[lo];
+  }
+  function topBlock() {
+    return nearest(content.querySelectorAll('[data-source-line]'), el => el.getBoundingClientRect().top <= 2);
+  }
+  window.typeRedReadingPosition = function() {
+    if (scrollY < 2) return '';
+    const rect = content.getBoundingClientRect();
+    const column = Math.min(innerWidth - 1, rect.left + rect.width / 2);
+    for (const row of [2, 28, 64]) {
+      const node = document.elementFromPoint(column, row)?.closest('[data-source-line]');
+      if (node && content.contains(node))
+        return node.dataset.sourceLine + ':' + (-Math.round(node.getBoundingClientRect().top));
+    }
+    return '';
+  };
+  window.typeRedScrollToLine = function(line, offset) {
+    window.typeRedLoadThrough?.(line + 1);
+    const el = nearest(content.querySelectorAll('[data-source-line]'), node => +node.dataset.sourceLine <= line);
+    if (!el) return;
+    if (line || offset) {
+      el.scrollIntoView({block: 'start', behavior: 'instant'});
+      if (offset) window.scrollBy(0, offset);
+    } else window.scrollTo(0, 0);
+    editorTarget = offset === undefined ? scrollY : null;
+  };
+  window.typeRedSection = function() {
+    const headings = content.querySelectorAll('h2[id],h3[id],h4[id]');
+    if (!headings.length) return '';
+    if (scrollY > 0 && scrollY + innerHeight >= document.documentElement.scrollHeight - 2)
+      return headings[headings.length - 1].id;
+    return nearest(headings, h => h.getBoundingClientRect().top <= 72).id;
+  };
+  window.typeRedTopLine = function(explicit) {
+    if (!explicit && editorTarget !== null && Math.abs(editorTarget - scrollY) < 2) return -1;
+    if (!explicit) editorTarget = null;
+    return scrollY < 2 ? 0 : Number(topBlock()?.dataset.sourceLine || 0);
+  };
+  window.typeRedProgress = function(totalLines) {
+    if (scrollY < 2) return 0;
+    const extent = Math.max(1, document.documentElement.scrollHeight - innerHeight);
+    const hint = document.getElementById('content-loading');
+    if (scrollY >= extent - 2 && (!hint || !hint.offsetHeight)) return 100;
+    const fraction = hint ? window.typeRedTopLine(true) / totalLines : scrollY / extent;
+    return Math.max(0, Math.min(99, Math.round(fraction * 100)));
+  };
+
+  // 超长文档在第一次查找时建立文本索引，避免布局所有屏外节点。
+  (function() {
+    let index = null, matches = [], current = 0, previous = '', exact = false;
+    function makeIndex() {
+      const parts = [], starts = [], nodes = [];
+      let offset = 0;
+      function walk(node) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          if (!node.length) return;
+          starts.push(offset);
+          nodes.push(node);
+          parts.push(node.data);
+          offset += node.length;
+          return;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE ||
+            node.matches('script,style,template,[hidden],.headerlink,.code-copy')) return;
+        const block = /^(P|DIV|PRE|BR|LI|TD|TH|H[1-6]|BLOCKQUOTE|HR)$/.test(node.tagName);
+        if (block) { parts.push('\n'); offset++; }
+        node.childNodes.forEach(walk);
+        if (block) { parts.push('\n'); offset++; }
+      }
+      walk(content);
+      function point(pos) {
+        let lo = 0, hi = starts.length;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1;
+          if (starts[mid] <= pos) lo = mid;
+          else hi = mid;
+        }
+        return [nodes[lo], pos - starts[lo]];
+      }
+      return {text: parts.join(''), point};
+    }
+    window.typeRedClearSearch = function() {
+      CSS.highlights?.delete('typered-hit');
+      previous = '';
+      matches = [];
+    };
+    window.typeRedFind = function(query, sensitive, direction) {
+      if (!query) { window.typeRedClearSearch(); return ''; }
+      if (!window.typeRedLong || !CSS.highlights) {
+        window.typeRedLoadAll?.();
+        return '';
+      }
+      if (!index) {
+        window.typeRedLoadAll();
+        index = makeIndex();
+      }
+      if (query !== previous || exact !== sensitive) {
+        window.typeRedClearSearch();
+        previous = query;
+        exact = sensitive;
+        const pattern = new RegExp(query.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&'), sensitive ? 'g' : 'gi');
+        let hit;
+        while ((hit = pattern.exec(index.text))) matches.push(hit.index);
+        current = direction < 0 ? matches.length - 1 : 0;
+      } else if (matches.length) {
+        current = (current + direction + matches.length) % matches.length;
+      }
+      if (!matches.length) return '无匹配';
+      const pos = matches[current];
+      const start = index.point(pos), end = index.point(pos + query.length - 1);
+      const range = new Range();
+      range.setStart(start[0], start[1]);
+      range.setEnd(end[0], end[1] + 1);
+      CSS.highlights.set('typered-hit', new Highlight(range));
+      start[0].parentElement.scrollIntoView({block: 'center', behavior: 'instant'});
+      window.scrollBy(0, range.getBoundingClientRect().top - innerHeight / 2);
+      return (current + 1) + '/' + matches.length;
+    };
+  })();
+
 
   // ── TOC 当前标题高亮（IntersectionObserver，覆盖分块后插入的标题） ──
   (function() {
@@ -100,45 +230,125 @@
   (function() {
     var overlay = document.createElement('div');
     overlay.id = 'img-overlay';
-    overlay.innerHTML = '<button class="img-close" type="button" aria-label="关闭">&times;</button>' +
-                        '<img src="" alt="">';
-    overlay.addEventListener('click', function() {
-      overlay.classList.remove('active');
-    });
+    overlay.innerHTML =
+      '<button class="img-close" type="button" aria-label="关闭">&times;</button>' +
+      '<img alt="" draggable="false">' +
+      '<div class="img-tools" role="group" aria-label="图片缩放">' +
+      '<button type="button" data-action="out" aria-label="缩小">−</button>' +
+      '<output aria-live="polite"></output>' +
+      '<button type="button" data-action="in" aria-label="放大">+</button>' +
+      '<button type="button" data-action="actual" title="查看原始尺寸">1:1</button>' +
+      '<button type="button" data-action="fit" title="双击图片还原">适应窗口</button></div>';
     document.body.appendChild(overlay);
-
-    document.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape' && overlay.classList.contains('active')) {
-        overlay.classList.remove('active');
-      }
-    });
-
-    var preview = overlay.querySelector('img');
-    var error = document.createElement('span');
+    const preview = overlay.querySelector('img');
+    const tools = overlay.querySelector('.img-tools');
+    const percent = tools.querySelector('output');
+    const error = document.createElement('span');
     error.textContent = '无法加载图片，点击关闭';
     error.hidden = true;
     overlay.appendChild(error);
+    let scale = 1, x = 0, y = 0, drag = null;
+
+    function fitted() {
+      return preview.naturalWidth ? preview.offsetWidth / preview.naturalWidth : 1;
+    }
+    function paint() {
+      const limitX = Math.max(0, (preview.offsetWidth * scale - innerWidth) / 2 + 32);
+      const limitY = Math.max(0, (preview.offsetHeight * scale - innerHeight) / 2 + 80);
+      x = Math.max(-limitX, Math.min(x, limitX));
+      y = Math.max(-limitY, Math.min(y, limitY));
+      preview.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
+      preview.style.cursor = drag ? 'grabbing' : (limitX || limitY ? 'grab' : 'default');
+      percent.textContent = Math.round(100 * fitted() * scale) + '%';
+    }
+    function fit() {
+      drag = null;
+      x = y = 0;
+      scale = 1;
+      paint();
+    }
+    function zoom(next, cx, cy) {
+      if (!preview.naturalWidth || !preview.offsetWidth) return;
+      next = Math.max(0.25, Math.min(next, Math.max(8, 2 / fitted())));
+      x = cx - (cx - x) * next / scale;
+      y = cy - (cy - y) * next / scale;
+      scale = next;
+      paint();
+    }
+    function closeImage() {
+      drag = null;
+      overlay.classList.remove('active');
+      preview.removeAttribute('src');
+    }
+    overlay.addEventListener('click', function(e) {
+      if (e.target === overlay || e.target === error || e.target.closest('.img-close')) closeImage();
+      const action = e.target.dataset.action;
+      if (action === 'fit') fit();
+      if (action === 'actual') zoom(1 / fitted(), 0, 0);
+      if (action === 'in') zoom(scale * 1.25, 0, 0);
+      if (action === 'out') zoom(scale / 1.25, 0, 0);
+    });
+    overlay.addEventListener('wheel', function(e) {
+      e.preventDefault();
+      zoom(scale * Math.exp(-Math.sign(e.deltaY) * 0.2),
+           e.clientX - innerWidth / 2, e.clientY - innerHeight / 2);
+    }, {passive: false});
+    preview.addEventListener('dblclick', fit);
+    preview.addEventListener('pointerdown', function(e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      drag = {x: e.clientX - x, y: e.clientY - y, id: e.pointerId};
+      preview.setPointerCapture(e.pointerId);
+      paint();
+    });
+    preview.addEventListener('pointermove', function(e) {
+      if (!drag || drag.id !== e.pointerId) return;
+      x = e.clientX - drag.x;
+      y = e.clientY - drag.y;
+      paint();
+    });
+    preview.addEventListener('lostpointercapture', function() { drag = null; paint(); });
+    window.addEventListener('resize', function() {
+      if (overlay.classList.contains('active')) fit();
+    });
+    document.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape' && overlay.classList.contains('active')) closeImage();
+    });
     preview.onerror = function() {
-      preview.hidden = true;
+      if (!preview.hasAttribute('src')) return;
+      preview.hidden = tools.hidden = true;
       error.hidden = false;
     };
+    preview.onload = function() { tools.hidden = false; fit(); };
     window.typeRedImage = function(src, alt) {
       preview.hidden = false;
-      error.hidden = true;
+      tools.hidden = error.hidden = true;
       preview.alt = alt || '';
-      preview.src = src;
       overlay.classList.add('active');
+      preview.src = src;
+      fit();
     };
+    function missingImage(img) {
+      if (!(img instanceof HTMLImageElement) || img.hidden || !img.complete || img.naturalWidth) return;
+      const label = document.createElement('span');
+      label.className = 'image-fallback';
+      label.textContent = img.alt || img.title || '未加载的图片';
+      label.title = '图片未加载 · ' + (img.getAttribute('src') || '');
+      img.hidden = true;
+      img.after(label);
+    }
 
     function imageLink(link) {
-      return link && /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|avif)$/i.test(link.pathname);
+      return link && (link.href.startsWith('data:image/') || /\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|avif)$/i.test(link.pathname));
     }
     function markImages(root) {
+      root.querySelectorAll('img').forEach(missingImage);
       root.querySelectorAll('a[href]').forEach(function(a) {
         if (a.protocol === 'file:' && imageLink(a)) a.classList.add('image-link');
       });
     }
     if (content) {
+      content.addEventListener('error', e => missingImage(e.target), true);
       markImages(content);
       new MutationObserver(function(records) {
         records.forEach(function(record) {
@@ -154,7 +364,7 @@
         var fullSize = imageLink(link);
         // 缩略图链接优先看原图。必须同时阻止外层链接默认导航。
         if (link && !fullSize) return;
-        if (!img && !(fullSize && link.protocol === 'file:')) return;
+        if (!img && !(fullSize && (link.protocol === 'file:' || link.protocol === 'data:'))) return;
         e.preventDefault();
         window.typeRedImage(fullSize ? link.href : img.src, img ? img.alt : link.textContent);
       });

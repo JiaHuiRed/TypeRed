@@ -1,95 +1,26 @@
 ﻿/* author Red */
-/* TypeRed — Markdown Reader & Editor v0.8.4 */
+/* TypeRed — Markdown Reader & Editor v0.9.0 */
 /* #260518 Red 0.1.0 新增护眼/米黄/夜间主题 */
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
-/* ── 根变量 ── */
-html.light {
-  --bg:          #ffffff;
-  --bg-sidebar:  #f6f6f7;
-  --text:        #1a1a1a;
-  --text-muted:  #666;
-  --link:        #0969da;
-  --border:      #e1e4e8;
-  --code-bg:     #f0f2f4;
-  --code-text:   #24292f;
-  --blockquote:  #57606a;
-  --bq-border:   #d0d7de;
-  --th-bg:       #f0f2f4;
-  --scrollbar:   #ccc;
-}
-
-html.dark {
-  --bg:          #1a1b26;
-  --bg-sidebar:  #16171f;
-  --text:        #c0caf5;
-  --text-muted:  #949ab8;
-  --link:        #7aa2f7;
-  --border:      #2a2b3d;
-  --code-bg:     #1e1f2e;
-  --code-text:   #c0caf5;
-  --blockquote:  #969cba;
-  --bq-border:   #3b3d57;
-  --th-bg:       #1e1f2e;
-  --scrollbar:   #3b3d57;
-}
-
-/* 护眼绿 */
-html.eye-care {
-  --bg:          #f0f7f0;
-  --bg-sidebar:  #e4f0e4;
-  --text:        #1a2e1a;
-  --text-muted:  #4a6e4a;
-  --link:        #2d7a3d;
-  --border:      #bcd8bc;
-  --code-bg:     #deeede;
-  --code-text:   #1a2e1a;
-  --blockquote:  #3d5c3d;
-  --bq-border:   #9cc49c;
-  --th-bg:       #d8ead8;
-  --scrollbar:   #9cc49c;
-}
-
-/* 米黄 */
-html.cream {
-  --bg:          #fdf6e3;
-  --bg-sidebar:  #f5ead0;
-  --text:        #2c1f0a;
-  --text-muted:  #7a5e28;
-  --link:        #b35900;
-  --border:      #e0c898;
-  --code-bg:     #ede4c8;
-  --code-text:   #2c1f0a;
-  --blockquote:  #6b5122;
-  --bq-border:   #c8a060;
-  --th-bg:       #e8d8b0;
-  --scrollbar:   #c8a060;
-}
-
-/* 夜间（纯黑） */
-html.night {
-  --bg:          #0a0a0a;
-  --bg-sidebar:  #111111;
-  --text:        #cccccc;
-  --text-muted:  #8a8a8a;
-  --link:        #6aabff;
-  --border:      #222222;
-  --code-bg:     #141414;
-  --code-text:   #cccccc;
-  --blockquote:  #909090;
-  --bq-border:   #333333;
-  --th-bg:       #161616;
-  --scrollbar:   #333333;
+/* 主题颜色由桌面和正文共享。 */
+html {
+  --code-text: var(--text);
+  --blockquote: var(--text-muted);
+  --bq-border: var(--link);
+  --th-bg: var(--bg-sidebar);
+  --scrollbar: var(--text-muted);
+  --serif: Georgia, 'Noto Serif CJK SC', 'Songti SC', SimSun, serif;
 }
 
 html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  font-size: 15px;
-  line-height: 1.75;
+  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+  font-size: 16px;
+  line-height: 1.82;
 }
 
 /* ── 布局 ── */
@@ -185,7 +116,11 @@ html.cream #toc {
   min-width: 0;
   max-width: 860px;
   margin: 0 auto;
-  padding: 40px 48px 80px;
+  padding: 48px 48px 96px;
+  overflow-wrap: anywhere;
+}
+body.serif #content {
+  font-family: var(--serif);
 }
 
 /* ── 标题 ── */
@@ -197,16 +132,21 @@ html.cream #toc {
   color: var(--text);
 }
 
-#content h1 { font-size: 2em;   border-bottom: 2px solid var(--border); padding-bottom: 0.3em; }
-#content h2 { font-size: 1.5em; border-bottom: 1px solid var(--border); padding-bottom: 0.25em; }
-#content h3 { font-size: 1.25em; }
+#content h1 {
+  font: bold clamp(1.65em, 3.2vw, 2.1em)/1.35 var(--serif);
+  letter-spacing: -0.01em;
+}
+#content > :first-child, #content > .long-chunk:first-child > :first-child { margin-top: 0; }
+#content h2 { font-size: 1.45em; margin-top: 1.8em; }
+#content h3 { font-size: 1.18em; }
 #content h4 { font-size: 1.1em; }
 #content h5, #content h6 { font-size: 1em; color: var(--text-muted); }
 
 /* 标题锚点 */
 #content .headerlink {
   opacity: 0;
-  margin-left: 6px;
+  position: absolute;
+  margin-left: 4px;
   font-size: 0.8em;
   color: var(--link);
   text-decoration: none;
@@ -246,9 +186,9 @@ html.cream #toc {
 #content blockquote {
   margin: 1em 0;
   padding: 0.6em 1em;
-  border-left: 4px solid var(--bq-border);
+  border-left: 3px solid var(--bq-border);
   color: var(--blockquote);
-  background: var(--code-bg);
+  background: color-mix(in srgb, var(--link) 6%, var(--bg));
   border-radius: 0 6px 6px 0;
 }
 #content blockquote p { margin: 0; }
@@ -266,9 +206,8 @@ html.cream #toc {
   font-size: 0.875em;
   background: var(--code-bg);
   color: var(--code-text);
-  padding: 0.15em 0.4em;
+  padding: 0.14em 0.34em;
   border-radius: 4px;
-  border: 1px solid var(--border);
 }
 
 /* ── 代码块 ── */
@@ -364,6 +303,13 @@ html.cream #toc {
 }
 
 /* ── 图片 ── */
+#content .image-fallback {
+  display: inline-block; border: 1px dashed var(--border); border-radius: 5px;
+  padding: 1px 8px; font-size: 0.82em; color: var(--text-muted); background: var(--bg-sidebar);
+}
+#content a:hover .image-fallback { color: var(--link); border-color: var(--link); }
+#content a:has(> .image-fallback) + br:has(+ a > .image-fallback) { display: none; }
+#content a:has(> .image-fallback),
 #content a:has(> img:only-child),
 #content a.image-link { text-decoration: none; }
 #content a.image-link { cursor: zoom-in; }
@@ -441,11 +387,6 @@ html.cream    #content mark { background: #f5d080; color: #2c1f0a; }
   background: var(--link);
 }
 
-/* ── 无 TOC 时正文居中 ── */
-#layout:not(:has(#toc)) #content {
-  padding-left: 48px;
-}
-
 /* ── 思维导图模式 ── */
 .mindmap #content h1 {
   text-align: center;
@@ -518,7 +459,21 @@ html.cream    #content mark { background: #f5d080; color: #2c1f0a; }
   border-radius: 8px;
   box-shadow: 0 8px 40px rgba(0, 0, 0, 0.5);
 }
+#img-overlay img { max-width:94vw; max-height:calc(100vh - 148px); touch-action:none; user-select:none; }
+#img-overlay .img-tools:not([hidden]) {
+  display:flex; position:absolute; z-index:1; bottom:22px; align-items:center;
+  padding:5px; gap:2px; background:rgba(29,30,34,.92); border:1px solid #ffffff30;
+  border-radius:12px; box-shadow:0 4px 16px #0004; cursor:default;
+}
+#img-overlay .img-tools button, #img-overlay output {
+  color:#fff; background:transparent; border:none; border-radius:7px;
+  font:13px/32px 'Segoe UI',sans-serif; padding:0 10px;
+}
+#img-overlay .img-tools button { cursor:pointer; min-width:32px; }
+#img-overlay .img-tools button:hover { background:#ffffff20; }
+#img-overlay output { text-align:center; min-width:60px; font-variant-numeric:tabular-nums; }
 #img-overlay .img-close {
+  z-index: 1;
   position: absolute;
   top: 20px;
   right: 30px;
@@ -548,13 +503,11 @@ html.cream    #content mark { background: #f5d080; color: #2c1f0a; }
 /* 编辑模式下预览区常只有 400-500px，48px 双侧留白会吃掉两成宽度 */
 @media (max-width: 720px) {
   #content { padding: 28px 24px 60px; }
-  #layout:not(:has(#toc)) #content { padding-left: 24px; }
   /* 窄宽下侧栏也收一收，别吃掉近半宽度 */
   #toc { width: 168px; min-width: 100px; padding: 20px 12px 20px 14px; }
 }
 @media (max-width: 480px) {
-  #content { padding: 20px 16px 48px; }
-  #layout:not(:has(#toc)) #content { padding-left: 16px; }
+  #content { padding: 28px 16px 48px; }
   #toc { width: 140px; min-width: 90px; }
 }
 
@@ -588,4 +541,9 @@ html.cream    #content mark { background: #f5d080; color: #2c1f0a; }
   .code-copy { display: none; }
   h1, h2, h3, h4, h5, h6 { break-after: avoid; }
   pre, blockquote, table, img { break-inside: avoid; }
+}
+
+::highlight(typered-hit) { background: #ffbf45; color: #171717; }
+@media screen {
+  #content > .long-chunk { content-visibility: auto; contain-intrinsic-size: auto 2400px; }
 }

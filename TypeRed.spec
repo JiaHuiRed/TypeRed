@@ -1,12 +1,13 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_submodules
 
 a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
     datas=[('frontend/style.css', 'frontend'), ('frontend/script.js', 'frontend'), ('frontend/welcome.md', 'frontend'), ('frontend/mona-loading.gif', 'frontend')],
-    hiddenimports=[],
+    hiddenimports=collect_submodules("mistune.plugins"),
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

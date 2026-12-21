@@ -1,5 +1,5 @@
 # author Red
-# TypeRed — Markdown Reader & Editor v0.8.4
+# TypeRed — Markdown Reader & Editor v0.9.0
 #//#260518 Red 0.3.0 编辑模式/实时预览/Markdown格式快捷键/上下标高亮渲染
 #//#260518 Red 0.3.1 欢迎页详细化/修复代码围栏嵌套渲染/README补全快捷键
 #//#260518 Red 0.3.2 pygments_css缓存/字数统计/编辑模式Ctrl+F指向编辑区
@@ -27,7 +27,6 @@
 import sys
 import os
 import re
-import math
 import html
 import ctypes
 import tempfile
@@ -46,23 +45,27 @@ from pygments.formatters import HtmlFormatter
 
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QFileDialog, QLabel, QPushButton, QSizeGrip, QMenu,
-    QPlainTextEdit, QSplitter, QLineEdit, QTabBar,
+    QFileDialog, QLabel, QPushButton, QSizeGrip,
+    QPlainTextEdit, QPlainTextDocumentLayout, QSplitter, QLineEdit, QTabBar,
     QDialog, QSpinBox, QFormLayout, QDialogButtonBox, QMessageBox,
-    QTextBrowser,
+    QStackedWidget,
 )
 from PySide6.QtCore import (
-    Qt, QUrl, QPointF, QRectF, QRect, QEvent, QObject,
+    Qt, QUrl, QStandardPaths, QPointF, QRectF, QRect, QEvent, QObject,
     QFileSystemWatcher, QSettings, QSize, QPoint, QTimer,
     QThread, Signal, QSignalBlocker,
 )
 from PySide6.QtGui import (
     QIcon, QDragEnterEvent, QDropEvent, QKeySequence, QShortcut,
     QPainter, QColor, QPixmap, QFont, QPainterPath, QLinearGradient,
-    QMouseEvent, QAction, QTextCursor, QTextDocument, QRegion, QDesktopServices, QMovie,
+    QTextCursor, QTextDocument, QRegion, QDesktopServices,
 )
 
-VERSION  = "0.8.4"
+from bisect import bisect_right
+from studio import PALETTE, Cat, Home, Sidebar, TitleBar, button, glyph, recolor, style
+from document_io import RecoveryStore, embed_images, valid_session, write_output
+
+VERSION  = "0.9.0"
 APP_NAME = "TypeRed"
 BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 
@@ -85,45 +88,8 @@ MAX_SET_HTML_ENCODED_BYTES = 1_800_000
 
 # ── 主题定义 ──────────────────────────────────────────────────────────────────
 
-THEMES      = ['light', 'eye-care', 'cream', 'dark', 'night']
-THEME_NAMES = ['默认',  '护眼',    '米黄',  '暗色', '夜间']
-
-
-# (bg, fg, divider_border, btn_border, btn_fg)
-# #260828 Red 0.8.0 btn_border 全部提到 >=3:1（WCAG 1.4.11 非文本对比），原值 1.79-2.83 看不出是按钮
-THEME_TB: dict[str, tuple[str, str, str, str, str]] = {
-    'light':    ('#f5f5f5', '#1a1a1a', '#d5d5d5', '#808080', '#1a1a1a'),
-    'eye-care': ('#d8edd8', '#1a2e1a', '#b8d8b8', '#568c56', '#1a2e1a'),
-    'cream':    ('#e8dcc0', '#2c1f0a', '#ccb888', '#8f6a2a', '#2c1f0a'),
-    'dark':     ('#14151e', '#c0caf5', '#2a2b3d', '#6e7196', '#dde0ff'),
-    'night':    ('#0d0d0d', '#d0d0d0', '#222222', '#626262', '#f0f0f0'),
-}
-
-# #260828 Red 0.8.0 主题圆点选中环：浅色主题原用白环（对比 1.08-1.31，等于不可见），改按主题取对比色
-THEME_RING: dict[str, str] = {
-    'light':    '#595959',
-    'eye-care': '#22441f',
-    'cream':    '#4a3210',
-    'dark':     'rgba(255,255,255,0.85)',
-    'night':    'rgba(255,255,255,0.8)',
-}
-
-# #260828 Red 0.8.0 编辑按钮激活态文字色：原硬编码 #3a5ad4，暗色/夜间只有 2.47/2.72
-THEME_EDIT_ACTIVE: dict[str, str] = {
-    'light':    '#2d4bc4',
-    'eye-care': '#26479f',
-    'cream':    '#24399f',
-    'dark':     '#9db4ff',
-    'night':    '#9db4ff',
-}
-
-THEME_DOT: dict[str, str] = {
-    'light':    '#a0a0a0',
-    'eye-care': '#6db86d',
-    'cream':    '#c8a050',
-    'dark':     '#5b6aae',
-    'night':    '#3a3a3a',
-}
+THEMES = list(PALETTE)
+GUIDE = os.path.join(BASE_DIR, 'frontend', 'welcome.md')
 
 THEME_PYG: dict[str, str] = {
     'light':    'friendly',
@@ -131,25 +97,6 @@ THEME_PYG: dict[str, str] = {
     'cream':    'autumn',
     'dark':     'monokai',
     'night':    'monokai',
-}
-
-# 编辑器 bg / fg
-THEME_EDITOR: dict[str, tuple[str, str]] = {
-    'light':    ('#ffffff', '#1a1a1a'),
-    'eye-care': ('#f0f7f0', '#1a2e1a'),
-    'cream':    ('#fdf6e3', '#2c1f0a'),
-    'dark':     ('#1a1b26', '#c0caf5'),
-    'night':    ('#0a0a0a', '#cccccc'),
-}
-
-# 行号区 bg / fg
-# #260828 Red 0.8.0 fg 全部提到 >=3:1（原 2.04-2.9，比 VS Code 行号灰得多）
-THEME_LINENO: dict[str, tuple[str, str]] = {
-    'light':    ('#f0f0f2', '#88888d'),
-    'eye-care': ('#e4ede4', '#688868'),
-    'cream':    ('#ede4c8', '#8a7040'),
-    'dark':     ('#13141d', '#6b6f8e'),
-    'night':    ('#080808', '#606060'),
 }
 
 # ── Tab 数据 ──────────────────────────────────────────────────────────────────
@@ -166,6 +113,28 @@ class _TabData:
     newline: str = os.linesep
     scroll_y: int = 0
     cursor: int = 0
+
+    anchor: tuple[int, int] | None = None
+    document: QTextDocument | None = None
+    recovered: bool = False
+    mark: int | None = None
+    mark_cursor: QTextCursor | None = None
+
+    @property
+    def read_only(self):
+        return self.is_xmind or self.path == GUIDE
+
+    @property
+    def label(self):
+        return '使用手册' if self.path == GUIDE else os.path.basename(self.path) or 'untitled.md'
+
+    def set_mark(self, line):
+        self.mark = line
+        self.mark_cursor = None
+        if self.document is not None and line is not None:
+            block = self.document.findBlockByNumber(min(line, self.document.blockCount() - 1))
+            self.mark_cursor = QTextCursor(block)
+
 
 
 # ── 程序化图标 ────────────────────────────────────────────────────────────────
@@ -203,10 +172,45 @@ def _document_url(url: str) -> str:
     return re.sub(r'\\|%5c', '/', url, flags=re.I)
 
 
+class _SourceState(mistune.BlockState):
+    def process(self, src):
+        super().process(src)
+        if not self.parent:
+            self._newlines = [m.start() for m in re.finditer('\n', src)]
+
+    def mark(self, token, offset):
+        if not self.parent and token is not None:
+            token.setdefault('_source_line', bisect_right(self._newlines, offset - 1))
+
+    def add_paragraph(self, text):
+        super().add_paragraph(text)
+        self.mark(self.last_token(), self.cursor)
+
+
+class _SourceParser(mistune.BlockParser):
+    state_cls = _SourceState
+
+    def parse_method(self, match, state):
+        start = len(state.tokens)
+        result = super().parse_method(match, state)
+        if not state.parent:
+            for token in state.tokens[start:]:
+                state.mark(token, match.start())
+        return result
+
+
 class TypeRedRenderer(mistune.HTMLRenderer):
     def __init__(self):
         super().__init__(escape=False)
         self.toc_entries: list[tuple[int, str, str]] = []
+        self._slugs = {}
+
+    def render_token(self, token, state):
+        result = super().render_token(token, state)
+        if '_source_line' in token and token['type'] != 'block_html':
+            return re.sub(r'^(\s*<[a-zA-Z0-9]+)', lambda m: m[0] + f' data-source-line="{token["_source_line"]}"',
+                          result, count=1)
+        return result
 
     def text(self, text: str) -> str:
         # 只处理展示文字。源码、代码示例、URL 和 HTML 属性原样保留。
@@ -222,18 +226,20 @@ class TypeRedRenderer(mistune.HTMLRenderer):
 
     def reset_toc(self):
         self.toc_entries.clear()
+        self._slugs.clear()
 
     def heading(self, text: str, level: int) -> str:
         slug = re.sub(r'<[^>]+>', '', text)
         slug = re.sub(r'[^\w\u4e00-\u9fff]+', '-', slug).strip('-').lower()
         if not slug:
             slug = 'heading'
-        existing = {s for _, s, _ in self.toc_entries}
         base = slug
-        i = 1
-        while slug in existing:
+        i = self._slugs.get(base, 1)
+        while slug in self._slugs:
             slug = f'{base}-{i}'
             i += 1
+        self._slugs[base] = i
+        self._slugs.setdefault(slug, 1)
         self.toc_entries.append((level, slug, text))
         return f'<h{level} id="{slug}">{text}<a class="headerlink" href="#{slug}">\u00b6</a></h{level}>'
 
@@ -275,7 +281,7 @@ def build_toc(entries: list[tuple[int, str, str]]) -> str:
             prev += 1
         # #260828 Red 0.8.0 侧栏标题会被 ellipsis 截断，补 title 让悬停能看到全文
         plain = _TOC_TAG_STRIP.sub('', text).replace('"', '&quot;')
-        lines.append(f'<li><a href="#{slug}" title="{plain}">{text}</a>')
+        lines.append(f'<li><a href="#{slug}" title="{plain}" data-level="{level}">{text}</a>')
     while prev > 2:
         lines.append('</ul></li>')
         prev -= 1
@@ -409,7 +415,7 @@ def _create_md_instance():
         'task_lists', 'url',
     ]]
     return mistune.Markdown(
-        renderer=TypeRedRenderer(), inline=inline, plugins=plugins,
+        renderer=TypeRedRenderer(), block=_SourceParser(), inline=inline, plugins=plugins,
     )
 
 
@@ -432,6 +438,9 @@ def _disk_hash(data: bytes) -> bytes:
 
 
 def _read_document(path: str) -> _TabData:
+    if path == GUIDE:
+        text = Path(GUIDE).read_text(encoding='utf8')
+        return _TabData(path=GUIDE, text=text.replace('__APP_NAME__', APP_NAME).replace('__VERSION__', VERSION))
     if not os.path.isfile(path):
         raise FileNotFoundError(f'找不到文件 {path}')
     if path.lower().endswith('.xmind'):
@@ -476,7 +485,7 @@ def _atomic_write(path: str, data: bytes, expected: bytes | None) -> bytes:
 
 class _ChunkedRenderWorker(QThread):
     """后台线程执行分块 Markdown 渲染（全量 → 切块 → 渐进加载）。"""
-    finished = Signal(int, str, str, str)  # request_id, initial_body, remaining_json, toc
+    rendered = Signal(int, str, str, str)  # request_id, initial_body, remaining_json, toc
 
     def __init__(self, text: str, title: str, request_id: int, parent=None):
         super().__init__(parent)
@@ -502,7 +511,7 @@ class _ChunkedRenderWorker(QThread):
             initial, remaining, toc = (
                 f'<p style="color:red">渲染失败：{html.escape(str(ex))}</p>', '[]', ''
             )
-        self.finished.emit(self._request_id, initial, remaining, toc)
+        self.rendered.emit(self._request_id, initial, remaining, toc)
 
 
 _PYG_CACHE: dict[str, str] = {}
@@ -588,7 +597,11 @@ def _load_css() -> str:
     if _CSS_CACHE is None:
         try:
             with open(os.path.join(BASE_DIR, 'frontend', 'style.css'), encoding='utf-8') as f:
-                _CSS_CACHE = f.read()
+                colors = ''.join(
+                    f'html.{theme} {{--bg:{c.paper};--bg-sidebar:{c.rail};--text:{c.text};'
+                    f'--text-muted:{c.muted};--link:{c.accent};--border:{c.line};--code-bg:{c.well};}}'
+                    for theme, c in PALETTE.items())
+                _CSS_CACHE = colors + f.read().lstrip('\ufeff')
         except Exception:
             _CSS_CACHE = ''
     return _CSS_CACHE
@@ -642,11 +655,13 @@ var idx = 0, BUFFER = 600, BATCH = 5;
 var content = document.getElementById('content');
 var hint = document.getElementById('content-loading');
 
+window.typeRedLong = chunks.length >= 24 || chunks.some(chunk => chunk.length > 250000);
 function append(count) {
   var end = Math.min(chunks.length, idx + count);
   var fragment = document.createDocumentFragment();
   while (idx < end) {
     var d = document.createElement('div');
+    if (window.typeRedLong) d.className = 'long-chunk';
     d.innerHTML = chunks[idx];
     chunks[idx++] = null;
     fragment.appendChild(d);
@@ -665,6 +680,13 @@ function loadMore() {
 }
 
 // 普通浏览保持渐进加载。全文查找、跳至未挂载的标题和恢复远处阅读位置才补齐正文。
+window.typeRedLoadThrough = function(line) {
+  while (idx < chunks.length) {
+    var match = chunks[idx].match(/data-source-line="([0-9]+)"/);
+    if (match && Number(match[1]) > line) break;
+    append(1);
+  }
+};
 window.typeRedLoadAll = function() {
   if (idx < chunks.length) append(chunks.length - idx);
 };
@@ -790,17 +812,23 @@ class Editor(QPlainTextEdit):
         cr = self.contentsRect()
         self._line_num_area.setGeometry(QRect(cr.left(), cr.top(), w, cr.height()))
 
-    def set_text(self, text: str):
-        """整篇替换正文而不触发 on_change，并立刻校正行号宽度。
 
-        #260828 Red blockSignals 会连 blockCountChanged 一起屏蔽，viewportMargins
-        因此停在旧行数算出的宽度（空文档=1 位数），而 _line_num_area 的 geometry
-        在 resizeEvent 里按实时行数算（几百行=3 位数）。行号区比左边距宽，就会
-        压住正文左侧两三个字符（如行首的 **），直到滚动触发 updateRequest 才恢复。
-        """
-        self.blockSignals(True)
-        self.setPlainText(text)
-        self.blockSignals(False)
+    def attach(self, tab):
+        if tab.document is None:
+            doc = QTextDocument()
+            doc.setDocumentLayout(QPlainTextDocumentLayout(doc))
+            doc.setDefaultFont(self.font())
+            doc.setPlainText(tab.text)
+            doc.setModified(False)
+            tab.document = doc
+            tab.set_mark(tab.mark)
+        with QSignalBlocker(self):
+            if self.document() is not tab.document:
+                self.setDocument(tab.document)
+                self._bound_doc = tab.document
+            cursor = self.textCursor()
+            cursor.setPosition(min(tab.cursor, tab.document.characterCount() - 1))
+            self.setTextCursor(cursor)
         self.refresh_line_numbers()
 
     def _update_line_number_area(self, rect, dy):
@@ -820,7 +848,7 @@ class Editor(QPlainTextEdit):
 
     def _paint_line_numbers(self, event):
         painter = QPainter(self._line_num_area)
-        bg, fg = THEME_LINENO.get(self._theme, ('#f0f0f2', '#aaaaaa'))
+        bg, fg = PALETTE[self._theme].rail, PALETTE[self._theme].muted
         painter.fillRect(event.rect(), QColor(bg))
 
         block     = self.firstVisibleBlock()
@@ -970,245 +998,21 @@ class Editor(QPlainTextEdit):
                 return
         super().dropEvent(e)
 
-    def apply_theme(self, theme: str):
+    def apply_theme(self, theme):
         self._theme = theme
-        bg, fg = THEME_EDITOR[theme]
-        _, _, border, _, _ = THEME_TB[theme]
+        c = PALETTE[theme]
         self.setStyleSheet(f"""
             QPlainTextEdit {{
-                background: {bg};
-                color: {fg};
-                border: none;
-                border-right: 1px solid {border};
-                font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
-                font-size: 13px;
-                padding: 12px 16px;
-                selection-background-color: rgba(91,124,247,0.35);
+                background: {c.paper}; color: {c.text}; border: none;
+                font-family: 'Cascadia Code', 'JetBrains Mono', Consolas, 'DejaVu Sans Mono', monospace;
+                font-size: 15px; padding: 16px 20px;
+                selection-background-color: {c.tint}; selection-color: {c.text};
             }}
         """)
         self._line_num_area.update()
 
-# ── macOS 交通灯 ──────────────────────────────────────────────────────────────
-
-class TrafficLights(QWidget):
-    _COLORS = ('#ff5f57', '#febc2e', '#28c840')
-    # #260828 Red 0.8.0 QSS 不支持 opacity，原 pressed 态毫无反馈；改用实色深浅
-    _HOVER   = ('#ff7b74', '#fec95a', '#4dd45f')
-    _PRESSED = ('#d94f48', '#d99e26', '#22a836')
-
-    def __init__(self, win: QMainWindow):
-        super().__init__(win)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
-        btns = []
-        for color, hover, pressed in zip(self._COLORS, self._HOVER, self._PRESSED):
-            btn = QPushButton()
-            btn.setFixedSize(13, 13)
-            btn.setStyleSheet(f"""
-                QPushButton {{ background: {color}; border-radius: 6px; border: none; }}
-                QPushButton:hover {{ background: {hover}; }}
-                QPushButton:pressed {{ background: {pressed}; }}
-            """)
-            btns.append(btn)
-            layout.addWidget(btn)
-        btns[0].clicked.connect(win.close)
-        btns[1].clicked.connect(win.showMinimized)
-        btns[2].clicked.connect(win._toggle_maximize)
-
-
-# ── 主题圆点 ──────────────────────────────────────────────────────────────────
-
-class ThemeDots(QWidget):
-    def __init__(self, on_change):
-        super().__init__()
-        self._btns: list[QPushButton] = []
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(5)
-        for theme, name, color in zip(THEMES, THEME_NAMES, THEME_DOT.values()):
-            btn = QPushButton()
-            btn.setFixedSize(16, 16)
-            btn.setToolTip(name)
-            btn._theme = theme   # type: ignore[attr-defined]
-            btn._color = color   # type: ignore[attr-defined]
-            btn.clicked.connect(lambda _, t=theme: on_change(t))
-            self._btns.append(btn)
-            layout.addWidget(btn)
-        self.set_active('light')
-
-    def set_active(self, active_theme: str):
-        # #260828 Red 0.8.0 环色跟随主题（QSS 不支持 box-shadow，原来那行描边从未生效）
-        ring_color = THEME_RING.get(active_theme, 'rgba(255,255,255,0.85)')
-        for btn in self._btns:
-            sel  = btn._theme == active_theme  # type: ignore[attr-defined]
-            ring = f'2px solid {ring_color}' if sel else '2px solid transparent'
-            btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: {btn._color};
-                    border-radius: 8px;
-                    border: {ring};
-                }}
-            """)
-
-
-# ── 自定义标题栏 ──────────────────────────────────────────────────────────────
-
-class TitleBar(QWidget):
-    def __init__(self, win: 'TypeRedWindow'):
-        super().__init__(win)
-        self._win      = win
-        self._drag_pos = None
-        self._btn_normal_style = ''
-        self.setFixedHeight(32)
-        self.setObjectName('titlebar')
-
-        root = QHBoxLayout(self)
-        root.setContentsMargins(10, 0, 12, 0)
-        root.setSpacing(8)
-
-        root.addWidget(TrafficLights(win))
-        root.addSpacing(6)
-
-        self.icon_lbl = QLabel()
-        self.icon_lbl.setFixedSize(18, 18)
-        root.addWidget(self.icon_lbl)
-        root.addSpacing(4)
-
-        self.lbl_title = QLabel(APP_NAME)
-        self.lbl_title.setObjectName('tb_title')
-        root.addWidget(self.lbl_title)
-
-        root.addStretch()
-
-        self.theme_dots = ThemeDots(win.set_theme)
-        root.addWidget(self.theme_dots)
-        root.addSpacing(8)
-
-        self.btn_edit = QPushButton('编辑')
-        self.btn_edit.setObjectName('tb_btn')
-        self.btn_edit.setFixedSize(46, 24)
-        self.btn_edit.clicked.connect(win.toggle_edit)
-        root.addWidget(self.btn_edit)
-        root.addSpacing(4)
-
-        self.btn_recent = QPushButton('最近')
-        self.btn_recent.setObjectName('tb_btn')
-        self.btn_recent.setFixedSize(46, 24)
-        self.btn_recent.clicked.connect(self._show_recent_menu)
-        root.addWidget(self.btn_recent)
-        root.addSpacing(4)
-
-        self.btn_open = QPushButton('打开')
-        self.btn_open.setObjectName('tb_btn')
-        self.btn_open.setFixedSize(46, 24)
-        self.btn_open.clicked.connect(win.open_file_dialog)
-        root.addWidget(self.btn_open)
-
-    def set_icon(self, icon: QIcon):
-        self.icon_lbl.setPixmap(icon.pixmap(18, 18))
-
-    def apply_theme(self, theme: str):
-        # #260601 Red 0.6.2 标题栏透明，桌面穿透
-        _, fg, border, btn_border, _ = THEME_TB[theme]
-        self.setStyleSheet(f"""
-            TitleBar {{ background: transparent; border-bottom: 1px solid {border}; }}
-            #tb_title {{ color: {fg}; font-size: 12px; font-weight: 600; }}
-        """)
-        self._btn_normal_style = f"""
-            QPushButton {{
-                background: transparent;
-                color: {fg};
-                border: 1px solid {btn_border};
-                border-radius: 5px;
-                font-size: 12px;
-                font-weight: 500;
-            }}
-            QPushButton:hover   {{ background: rgba(128,128,128,0.15); }}
-            QPushButton:pressed {{ background: rgba(128,128,128,0.25); }}
-            QPushButton:focus   {{ border: 1px solid #5b7cf7; }}
-        """
-        for btn in (self.btn_edit, self.btn_recent, self.btn_open):
-            btn.setStyleSheet(self._btn_normal_style)
-        self.theme_dots.set_active(theme)
-        # #260828 Red 0.8.0 编辑模式下切主题会被上面的普通样式顶掉激活态，这里补回
-        if getattr(self._win, '_edit_mode', False):
-            self.set_edit_active(True)
-
-    def _show_recent_menu(self):
-        recent = self._win.get_recent_files()
-        if not recent:
-            return
-        menu = QMenu(self)
-        bg, fg, border, _, _ = THEME_TB[self._win.theme]
-        menu.setStyleSheet(f"""
-            QMenu {{
-                background: {bg}; color: {fg};
-                border: 1px solid {border};
-                padding: 4px 0; font-size: 12px;
-            }}
-            QMenu::item {{ padding: 5px 20px; }}
-            QMenu::item:selected {{ background: rgba(128,128,128,0.2); }}
-        """)
-        for path in recent:
-            act = QAction(os.path.basename(path), self)
-            act.setToolTip(path)
-            act.triggered.connect(lambda _, p=path: self._win.load_file(p))
-            menu.addAction(act)
-        menu.addSeparator()
-        clear = QAction('清空记录', self)
-        clear.triggered.connect(self._win.clear_recent_files)
-        menu.addAction(clear)
-        menu.exec(self.btn_recent.mapToGlobal(self.btn_recent.rect().bottomLeft()))
-
-    def set_edit_active(self, active: bool):
-        """编辑模式时「编辑」按钮高亮。"""
-        if active:
-            # #260828 Red 0.8.0 文字色按主题取：原硬编码 #3a5ad4 在暗色/夜间只有 2.47/2.72
-            fg = THEME_EDIT_ACTIVE.get(self._win.theme, '#2d4bc4')
-            self.btn_edit.setStyleSheet(f"""
-                QPushButton {{
-                    background: rgba(91,124,247,0.16);
-                    color: {fg};
-                    border: 1px solid rgba(91,124,247,0.55);
-                    border-radius: 5px;
-                    font-size: 12px;
-                    font-weight: 600;
-                }}
-                QPushButton:hover {{ background: rgba(91,124,247,0.28); }}
-            """)
-        else:
-            # 恢复到 apply_theme 时存储的普通样式
-            if self._btn_normal_style:
-                self.btn_edit.setStyleSheet(self._btn_normal_style)
-
-    def mousePressEvent(self, e: QMouseEvent):
-        if e.button() == Qt.LeftButton:
-            self._drag_pos = e.globalPosition().toPoint() - self._win.frameGeometry().topLeft()
-
-    def mouseMoveEvent(self, e: QMouseEvent):
-        if self._drag_pos and e.buttons() & Qt.LeftButton:
-            self._win.move(e.globalPosition().toPoint() - self._drag_pos)
-
-    def mouseReleaseEvent(self, e: QMouseEvent):
-        self._drag_pos = None
-
-    def mouseDoubleClickEvent(self, e: QMouseEvent):
-        if self._win.isMaximized():
-            self._win.showNormal()
-        else:
-            self._win.showMaximized()
-
-
-# ── 搜索/替换栏 ───────────────────────────────────────────────────────────────
 
 class SearchBar(QWidget):
-    _TOG_STYLE = """
-        QPushButton {{ background: transparent; color: {fg}; border: 1px solid {border}; border-radius: 4px; font-size: 11px; font-weight: 600; padding: 0; }}
-        QPushButton:hover {{ background: rgba(128,128,128,0.15); }}
-        QPushButton:checked {{ background: rgba(91,124,247,0.25); border-color: rgba(91,124,247,0.7); color: #3a5ad4; }}
-    """
-
     def __init__(self, win: 'TypeRedWindow', view=None):
         super().__init__(win)
         self._view   = view
@@ -1250,7 +1054,6 @@ class SearchBar(QWidget):
         self._btn_word.toggled.connect(self._on_toggle_changed)
         h1.addWidget(self._btn_word)
 
-        self._toggle_style()
 
         for label, fn in [('↑', self._prev), ('↓', self._next), ('✕', self.hide_bar)]:
             btn = QPushButton(label)
@@ -1278,11 +1081,6 @@ class SearchBar(QWidget):
         h2.addWidget(btn_rep_all)
         self._replace_row.setVisible(False)
         vbox.addWidget(self._replace_row)
-
-    def _toggle_style(self):
-        bg, fg, border, btn_border, _ = THEME_TB[self._win.theme]
-        self._btn_case.setStyleSheet(self._TOG_STYLE.format(fg=fg, border=btn_border))
-        self._btn_word.setStyleSheet(self._TOG_STYLE.format(fg=fg, border=btn_border))
 
     def set_view(self, view):
         self._view = view
@@ -1314,6 +1112,7 @@ class SearchBar(QWidget):
             self._editor.setTextCursor(cur)
             self._editor.setFocus()
         elif self._view:
+            self._view.page().runJavaScript("window.typeRedClearSearch?.()")
             self._view.findText('')
             self._view.setFocus()
 
@@ -1337,12 +1136,13 @@ class SearchBar(QWidget):
         self._whole_word = self._btn_word.isChecked()
         self._search(self.input.text())
 
-    def _find_in_view(self, text: str, flags):
+    def _find_in_view(self, text: str, flags, direction=0):
         view = self._view
         if not view:
             return
         if not text:
             self._match_label.clear()
+            view.page().runJavaScript('window.typeRedClearSearch?.()')
             view.findText('')
             return
         self._match_label.setText('查找中…')
@@ -1351,12 +1151,16 @@ class SearchBar(QWidget):
         # 必须等浏览器把剩余段落插入 DOM，Qt 的页内搜索只看已挂载的文字。
         generation = self._win._render_generation
 
-        def search(_):
+        def search(result):
             if (generation == self._win._render_generation and self.isVisible()
                     and self._editor is None and text == self.input.text()):
-                view.findText(text, flags)
+                if result:
+                    self._match_label.setText(result)
+                else:
+                    view.findText(text, flags)
 
-        view.page().runJavaScript('window.typeRedLoadAll?.()', 0, search)
+        js = f'window.typeRedFind?.({json.dumps(text)}, {json.dumps(self._case_sensitive)}, {direction})'
+        view.page().runJavaScript(js, 0, search)
 
     def _search(self, text: str):
         if self._editor:
@@ -1374,7 +1178,7 @@ class SearchBar(QWidget):
         if self._editor:
             self._editor.find(text, self._editor_flags())
         elif self._view:
-            self._find_in_view(text, self._view_flags())
+            self._find_in_view(text, self._view_flags(), 1)
 
     def _prev(self):
         text = self.input.text()
@@ -1382,7 +1186,7 @@ class SearchBar(QWidget):
             self._editor.find(text, self._editor_flags() | QTextDocument.FindFlag.FindBackward)
         elif self._view:
             from PySide6.QtWebEngineCore import QWebEnginePage
-            self._find_in_view(text, self._view_flags() | QWebEnginePage.FindFlag.FindBackward)
+            self._find_in_view(text, self._view_flags() | QWebEnginePage.FindFlag.FindBackward, -1)
 
     def _replace_one(self):
         text = self.input.text()
@@ -1419,85 +1223,18 @@ class SearchBar(QWidget):
             block.endEditBlock()
         self._win.statusBar().showMessage(f'已替换 {count} 处' if count else '未找到匹配项')
 
-    def apply_theme(self, theme: str):
-        # #260601 Red 0.6.2 搜索栏透明，桌面穿透
-        bg, fg, border, btn_border, _ = THEME_TB[theme]
+    def apply_theme(self, theme):
+        c = PALETTE[theme]
         self.setStyleSheet(f"""
-            QLabel {{ color: {fg}; }}
-            SearchBar {{
-                background: transparent;
-                border-top: 1px solid rgba(200,200,200,0.3);
-            }}
-            QLineEdit {{
-                background: rgba(255,255,255,0.15);
-                color: {fg};
-                border: 1px solid {btn_border};
-                border-radius: 4px;
-                padding: 0 6px;
-                font-size: 13px;
-            }}
-            QLineEdit:focus {{
-                background: rgba(255,255,255,0.25);
-                border-color: {btn_border};
-            }}
-            QPushButton {{
-                background: transparent;
-                color: {fg};
-                border: 1px solid {btn_border};
-                border-radius: 4px;
-                font-size: 12px;
-                padding: 0 8px;
-            }}
-            QPushButton:hover {{ background: rgba(255,255,255,0.2); }}
+            QPushButton {{padding: 0 3px; font-size: 12px;}}
+            QPushButton:checked {{background:{c.tint}; color:{c.accent};}}
         """)
-        self._toggle_style()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
             self.hide_bar()
         else:
             super().keyPressEvent(e)
-
-
-# ── Toast 提示 ────────────────────────────────────────────────────────────────
-
-class Toast(QLabel):
-    """轻量级 toast 弹窗，2 秒后自动消失。"""
-    def __init__(self, parent: QWidget):
-        super().__init__(parent)
-        self.setFixedHeight(32)
-        self.setAlignment(Qt.AlignCenter)
-        # #260601 Red 0.6.2 Toast 半透明渐变
-        self.setStyleSheet("""
-            QLabel {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(50,50,50,0.82), stop:1 rgba(35,35,35,0.78));
-                color: #fff;
-                border: 1px solid rgba(255,255,255,0.08);
-                border-radius: 6px;
-                padding: 0 18px;
-                font-size: 12px;
-            }
-        """)
-        self.hide()
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.hide)
-
-    def show_message(self, text: str, duration: int = 2000):
-        self.setText(text)
-        self.adjustSize()
-        pw = self.parentWidget()
-        if pw:
-            x = (pw.width() - self.width()) // 2
-            y = pw.height() - self.height() - 40
-            self.move(x, y)
-        self.show()
-        self.raise_()
-        self._timer.start(duration)
-
-
-# ── 边缘缩放覆盖层（纯 Qt，不依赖 Windows API） ──────────────────────────────
 
 class _EdgeOverlay(QWidget):
     """透明覆盖层，`setMask` 只在窗口边缘接收鼠标事件，
@@ -1597,7 +1334,7 @@ class _EdgeOverlay(QWidget):
 
 
 class TypeRedWindow(QMainWindow):
-    def __init__(self, app_icon: QIcon, initial_file: str = ''):
+    def __init__(self, app_icon: QIcon, initial_file: str = '', *, recovery_dir=None):
         super().__init__()
         self._initial_file    = initial_file
         self._pre_max_geo     = None          # 最大化前保存的窗口尺寸
@@ -1611,12 +1348,20 @@ class TypeRedWindow(QMainWindow):
         self._restore_last    = ''
         self._cached_text     = ''
         self._last_render_key = None
-        self._pending_scroll_ratio = None
+        self._pending_source_line = None
         self._pending_location = None
         self._preview_ready = False
         self._preview_tmp = None
         self._is_xmind        = False
-        self._render_worker   = None
+        self.mode = 0
+        self._focus_mode = False
+        self._sidebar_pref = None
+        self._zoom = 100
+        self.serif = False
+        self._pdf_path = ''
+        self._aligning_editor = False
+        self._sync_serial = 0
+        self._line_count = 1
         self._chunked_worker  = None
         self._print_view      = None   # 打印用隐藏 WebView（全量渲染）
         self._print_printer   = None
@@ -1645,132 +1390,96 @@ class TypeRedWindow(QMainWindow):
         self._status_timer.setInterval(200)
         self._status_timer.timeout.connect(self._update_status_bar)
 
+        if recovery_dir is None:
+            recovery_dir = Path(QStandardPaths.writableLocation(QStandardPaths.AppLocalDataLocation)) / 'drafts'
+        self._recovery = RecoveryStore(recovery_dir)
+        self._draft_timer = QTimer(self, singleShot=True, interval=750)
+        self._draft_timer.timeout.connect(self._flush_drafts)
+        self._position_timer = QTimer(self, singleShot=True, interval=100)
+        self._position_timer.timeout.connect(self._remember_location)
+        self._scroll_timer = QTimer(self, singleShot=True, interval=32)
+        self._scroll_timer.timeout.connect(self._sync_panes)
         self._build_ui()
         self._restore_state()
+        self._apply_appearance()
         self.setAcceptDrops(True)
 
     # ── UI 构建 ───────────────────────────────────────────────────────────────
 
+
     def _build_ui(self):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.resize(900, 640)
+        self.resize(1180, 780)
         self.setMinimumSize(640, 420)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(self._app_icon)
-
         self.titlebar = TitleBar(self)
-        self.titlebar.set_icon(self._app_icon)
-        self.titlebar.apply_theme(self.theme)
-
-        # 编辑器 + 预览 分栏
-        self.editor = Editor(self._on_editor_changed)
-        self.editor.apply_theme(self.theme)
-        self.editor.setVisible(False)
-
+        self.tab_bar = self.titlebar.tabs
         self.view = None
-
-        # QTextBrowser 欢迎页——原生 Qt 组件，即时渲染，无需等 WebView
-        self._welcome_page = QTextBrowser()
-        self._welcome_page.setOpenExternalLinks(True)
-        self._welcome_page.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._build_welcome_page()
-
+        self.editor = Editor(self._on_editor_changed)
+        self.editor.verticalScrollBar().valueChanged.connect(self._editor_scrolled)
+        self.editor.hide()
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setHandleWidth(1)
-        #260914 Red 0.8.2 预览在左、编辑器在右：渲染结果占据主阅读位更符合阅读习惯
-        self.splitter.addWidget(self._welcome_page)
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.addWidget(self.editor)
-
-        #260828 Red 第二参是 view，早先误传了 win 自己：WebView 懒加载完成前
-        # _view 指向窗口，搜索栏任何 findText 分支都会 AttributeError 崩掉
-        # （无文件启动后 600ms 内按 Ctrl+E / Ctrl+F 即可复现）。留空，等
-        # _ensure_view() 里 set_view() 注入真正的 view。
+        self.sidebar = Sidebar(self)
+        self.workspace = QSplitter(Qt.Horizontal)
+        self.workspace.setHandleWidth(1)
+        self.workspace.setChildrenCollapsible(False)
+        self.workspace.addWidget(self.sidebar)
+        self.workspace.addWidget(self.splitter)
+        self.workspace.setStretchFactor(0, 0)
+        self.workspace.setStretchFactor(1, 1)
+        self.home = Home(self)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.home)
+        self.stack.addWidget(self.workspace)
         self.search_bar = SearchBar(self)
-        self.search_bar.apply_theme(self.theme)
-
-        self.statusBar().setSizeGripEnabled(False)
-        self.statusBar().addPermanentWidget(QSizeGrip(self))
-        self.statusBar().setStyleSheet("QStatusBar{background:transparent;}")
-        #260609 Red v0.7.0 常驻状态栏
-        self._status_label = QLabel(f'{APP_NAME} v{VERSION}  |  拖入 .md 文件或点击「打开」')
-        self._status_label.setStyleSheet('color: inherit;')
-        self.statusBar().addWidget(self._status_label, 1)
-
         central = QWidget()
-        layout  = QVBoxLayout(central)
+        central.setObjectName('mainFrame')
+        layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.titlebar)
-
-        #260609 Red v0.7.0 多标签页
-        self.tab_bar = QTabBar()
-        self.tab_bar.setTabsClosable(False)  # 自定义红色圆点关闭按钮
-        self.tab_bar.setMovable(True)
-        self.tab_bar.setDocumentMode(True)
-        self.tab_bar.setExpanding(False)
-        self.tab_bar.tabMoved.connect(self._on_tab_moved)
-        self.tab_bar.currentChanged.connect(self._on_tab_changed)
-        layout.addWidget(self.tab_bar)
-
         layout.addWidget(self.search_bar)
-        layout.addWidget(self.splitter, 1)
+        layout.addWidget(self.stack, 1)
         self.setCentralWidget(central)
-
-        #260525 Red 左侧猫猫（阅读/编辑模式都可见）
-        cat_path = os.path.join(BASE_DIR, 'frontend', 'mona-loading.gif')
-        self._cat_movie = QMovie(cat_path)
-        self._cat_movie.setScaledSize(QSize(60, 60))
-        self._cat_label = QLabel(central)
-        self._cat_label.setFixedSize(64, 64)
-        self._cat_label.setMovie(self._cat_movie)
-        self._cat_label.setStyleSheet('')
-        self._cat_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        self._cat_movie.start()
-        self._cat_movie.stop()
-
-        #260525 Red 猫猫：空闲时 GIF 循环，打字时左右弹跳
-        self._cat_bounce_active = False
-        self._cat_bounce_phase = 0
-        self._cat_bounce_timer = QTimer(self)
-        self._cat_bounce_timer.setInterval(60)
-        self._cat_bounce_timer.timeout.connect(self._cat_bounce_step)
-        self._cat_idle_timer = QTimer(self)
-        self._cat_idle_timer.setSingleShot(True)
-        self._cat_idle_timer.setInterval(1500)
-        self._cat_idle_timer.timeout.connect(self._cat_stop_bounce)
-        self._cat_movie.start()
-        self.editor.textChanged.connect(self._cat_typing)
-        self.editor.cursorPositionChanged.connect(self._sync_preview_from_cursor)
-        self.splitter.splitterMoved.connect(self._reposition_cat)
-
-        # 边缘缩放覆盖层（透明，只捕获边缘 8px）
-        # 父控件设为主窗口本身，覆盖含 StatusBar 在内的完整窗口区域
+        self.cat = Cat(self, os.path.join(BASE_DIR, 'frontend', 'mona-loading.gif'))
+        self._leave_focus = button('', '退出专注模式  Esc', self.toggle_focus, 'exit')
+        self._leave_focus.setParent(central)
+        self._leave_focus.hide()
+        status = self.statusBar()
+        status.setSizeGripEnabled(False)
+        status.setFixedHeight(33)
+        self._state = button('', '保存  Ctrl+S', self.save_file, 'save')
+        self._state.setMinimumWidth(88)
+        self._state.setMaximumWidth(112)
+        self._state.setFixedHeight(26)
+        status.addWidget(self._state)
+        self._status_label = QLabel()
+        self._status_label.setObjectName('minor')
+        status.addWidget(self._status_label, 1)
+        self._progress = QLabel()
+        self._progress.setObjectName('minor')
+        status.addPermanentWidget(self._progress)
+        self._zoom_buttons = [
+            button('', '缩小预览', lambda: self.set_zoom(self._zoom - 10), 'minus'),
+            button('100%', '还原预览大小', lambda: self.set_zoom(100)),
+            button('', '放大预览', lambda: self.set_zoom(self._zoom + 10), 'plus'),
+        ]
+        self._focus_btn = button('', '专注模式  F11', self.toggle_focus, 'focus')
+        for btn in self._zoom_buttons + [self._focus_btn]:
+            btn.setFixedSize(51 if btn.text() else 28, 26)
+            status.addPermanentWidget(btn)
+        status.addPermanentWidget(QSizeGrip(self))
+        self._loading_overlay = QLabel('  正在排版…  ', central)
+        self._loading_overlay.setAlignment(Qt.AlignCenter)
+        self._loading_overlay.hide()
         self._edge_overlay = _EdgeOverlay(self, self)
         self._edge_overlay.setGeometry(self.rect())
         self._edge_overlay.show()
         self._edge_overlay.raise_()
-
-        # Toast 提示
-        self._toast = Toast(central)
-
-        # #260601 Red 0.6.2 Loading 半透明渐变
-        self._loading_overlay = QLabel(' Rendering... ', central)
-        self._loading_overlay.setAlignment(Qt.AlignCenter)
-        self._loading_overlay.setStyleSheet("""
-            QLabel {
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 rgba(248,248,248,0.88), stop:1 rgba(238,238,238,0.84));
-                color: #888;
-                font-size: 11px;
-                border: 1px solid rgba(200,200,200,0.5);
-                border-radius: 4px;
-                padding: 2px 8px;
-            }
-        """)
-        self._loading_overlay.adjustSize()
-        self._loading_overlay.hide()
-
         self._register_shortcuts()
 
     def _nav_back(self):
@@ -1784,6 +1493,7 @@ class TypeRedWindow(QMainWindow):
             path, fragment = self._nav_history[idx]
             if self.load_file(path, _push_history=False, fragment=fragment):
                 self._nav_idx = idx
+                self.titlebar.refresh()
 
     def _remember_path(self, path: str, fragment: str = ''):
         if not path:
@@ -1818,6 +1528,8 @@ class TypeRedWindow(QMainWindow):
         if td is None:
             return
         if self._edit_mode:
+            if self.mode == 2:
+                td.anchor = (self.editor.firstVisibleBlock().blockNumber(), 0)
             td.cursor = self.editor.textCursor().position()
             td.text = self.editor.toPlainText()
         if self.view and self._preview_ready:
@@ -1827,35 +1539,23 @@ class TypeRedWindow(QMainWindow):
         # addTab/removeTab 会同步发 currentChanged。数据列表和标签栏都就绪后再切换。
         with QSignalBlocker(self.tab_bar):
             self._tabs.append(td)
-            idx = self.tab_bar.addTab(os.path.basename(td.path) or 'untitled.md')
+            idx = self.tab_bar.addTab(('* ' if td.modified else '') + td.label)
+            self.tab_bar.setTabToolTip(idx, td.path if td.path != GUIDE else td.label)
             self._setup_close_btn(idx)
         return idx
 
-    def _setup_close_btn(self, idx: int):
-        """给标签页 idx 添加红色圆点关闭按钮。"""
-        btn = QPushButton()
-        btn.setFixedSize(12, 12)
-        btn.setCursor(Qt.ArrowCursor)
-        btn.setStyleSheet("""
-            QPushButton {
-                background: #ff5f57;
-                border: none;
-                border-radius: 6px;
-            }
-            QPushButton:hover {
-                background: #ff3b30;
-            }
-            QPushButton:pressed {
-                background: #cc2a22;
-            }
-        """)
-        btn.clicked.connect(lambda checked, i=idx: self._close_tab(i))
-        self.tab_bar.setTabButton(idx, QTabBar.RightSide, btn)
+    def _setup_close_btn(self, idx):
+        def close():
+            for i in range(self.tab_bar.count()):
+                if self.tab_bar.tabButton(i, QTabBar.RightSide) is btn:
+                    self._close_tab(i)
+                    break
 
-    def _rewire_close_btns(self):
-        """标签拖拽重排后重新挂载关闭按钮。"""
-        for i in range(self.tab_bar.count()):
-            self._setup_close_btn(i)
+        btn = button('', '关闭标签  Ctrl+W', close, 'close', 'closeTab')
+        btn.setFixedSize(18, 18)
+        btn.setIconSize(QSize(14, 14))
+        btn.setIcon(glyph('close', PALETTE[self.theme].muted))
+        self.tab_bar.setTabButton(idx, QTabBar.RightSide, btn)
 
     def _on_tab_moved(self, from_idx: int, to_idx: int):
         """同步标签栏的视觉顺序与内部数据顺序。"""
@@ -1869,7 +1569,6 @@ class TypeRedWindow(QMainWindow):
             self._current_tab_idx -= 1
         elif to_idx <= self._current_tab_idx < from_idx:
             self._current_tab_idx += 1
-        self._rewire_close_btns()
 
     def _confirm_close(self, td: _TabData) -> bool:
         if not td.modified:
@@ -1895,7 +1594,7 @@ class TypeRedWindow(QMainWindow):
             self._tabs.pop(idx)
             self.tab_bar.removeTab(idx)
             self._current_tab_idx = self.tab_bar.currentIndex()
-            self._rewire_close_btns()
+        self._flush_drafts(capture=False)
         if not active:
             return
         if self._tabs:
@@ -1903,11 +1602,11 @@ class TypeRedWindow(QMainWindow):
             return
         self._suspend_watcher()
         self._preview_timer.stop()
-        self._pending_location = self._pending_scroll_ratio = None
+        self._pending_location = self._pending_source_line = None
         self._last_render_key = None
         self.current_file = self._current_text = self._cached_text = ''
         self._modified = self._is_xmind = False
-        self.editor.set_text('')
+        self.editor.attach(_TabData())
         if self._edit_mode:
             self.toggle_edit()
         self._show_welcome()
@@ -1923,6 +1622,11 @@ class TypeRedWindow(QMainWindow):
         """仅从目标标签恢复内容。删除标签后旧索引可能已经属于另一份文档。"""
         self._suspend_watcher()
         self._preview_timer.stop()
+        self._scroll_timer.stop()
+        self._position_timer.stop()
+        self._sync_serial += 1
+        if self._chunked_worker:
+            self._chunked_worker.requestInterruption()
         with QSignalBlocker(self.tab_bar):
             self.tab_bar.setCurrentIndex(idx)
         self._current_tab_idx = idx
@@ -1934,83 +1638,49 @@ class TypeRedWindow(QMainWindow):
         self._resume_watcher()
         if push_history:
             self._remember_path(td.path, fragment)
+        self.cat.wake()
         if self._edit_mode:
-            self.editor.set_text(td.text)
-            cursor = self.editor.textCursor()
-            cursor.setPosition(min(td.cursor, self.editor.document().characterCount() - 1))
-            self.editor.setTextCursor(cursor)
-        self.editor.setReadOnly(td.is_xmind)
-        self._pending_location = (fragment, td.scroll_y)
-        self._pending_scroll_ratio = None
+            with QSignalBlocker(self.editor.verticalScrollBar()):
+                self.editor.attach(td)
+        self.editor.setReadOnly(td.read_only)
+        self._outline([])
+        self._progress.clear()
+        self._layout_studio()
+        self._pending_location = fragment, td.scroll_y, td.anchor
+        self._pending_source_line = None
         self._update_preview()
         self._update_title()
         self._update_status_bar()
         if td.disk_hash is not None:
             self._on_file_changed(td.path)
 
-    def _apply_tab_theme(self, theme: str):
-        _, fg, border, _, _ = THEME_TB[theme]
-        self.tab_bar.setStyleSheet(f"""
-            QTabBar {{
-                background: transparent;
-                border-bottom: 1px solid {border};
-                padding: 0 4px;
-                font-size: 12px;
-            }}
-            QTabBar::tab {{
-                background: transparent;
-                color: {fg};
-                border: none;
-                padding: 3px 10px;
-                min-width: 40px;
-            }}
-            QTabBar::tab:selected {{
-                border-bottom: 2px solid #5b7cf7;
-                color: #5b7cf7;
-            }}
-            QTabBar::tab:hover {{
-                background: rgba(128,128,128,0.1);
-            }}
-        """)
-
     def _update_tab_name(self):
         """将当前文件名同步到标签栏。"""
         td = self._tab()
         if td is None or self._current_tab_idx < 0:
             return
-        name = os.path.basename(td.path) if td.path else 'untitled.md'
+        name = td.label
         if td.modified:
             name = '* ' + name
         self.tab_bar.setTabText(self._current_tab_idx, name)
-
-    def _reposition_cat(self):
-        cw = self.centralWidget()
-        if not cw:
-            return
-        if self._edit_mode:
-            #260914 Red widget(0) 现在是预览：猫猫贴编辑器左缘（分界线右侧）
-            editor_x = self.splitter.widget(0).width() + 8
-            x = editor_x
-        else:
-            x = 8
-        self._cat_label.move(x, cw.height() - self._cat_label.height() - 8)
-
-    # #260601 Red 0.6.2 真毛玻璃：半透明背景让桌面穿透
-    def paintEvent(self, e):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        if self.theme in ('dark', 'night'):
-            painter.setBrush(QColor(30, 30, 35, 200))
-        else:
-            painter.setBrush(QColor(245, 245, 245, 210))
-        painter.setPen(Qt.NoPen)
-        painter.drawRect(self.rect())
-        painter.end()
+        self.tab_bar.setTabToolTip(self._current_tab_idx, td.label if td.path == GUIDE else td.path)
+        self._update_file_state()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._edge_overlay.setGeometry(self.rect())
-        self._reposition_cat()
+        if hasattr(self, '_edge_overlay'):
+            self._edge_overlay.setGeometry(self.rect())
+            self._layout_studio()
+            if (e.oldSize().width() >= 840) != (self.width() >= 840):
+                self._update_status_bar()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.WindowStateChange and hasattr(self, 'cat'):
+            if self.isMinimized():
+                self.cat.pause()
+            elif self.cat.isVisible():
+                self.cat.wake()
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -2032,28 +1702,93 @@ class TypeRedWindow(QMainWindow):
         except Exception:
             pass
 
-    #260526 Red 延迟初始化 QWebEngineView
-    def _init_view(self):
-        """懒加载 WebView 并显示初始内容（命令行文件 > 恢复文件 > 欢迎页）。"""
-        self._ensure_view()
-        # 延迟启动期间可能已经拖入文件或新建草稿。
-        if self._tab() is not None:
-            return
-        path = self._initial_file or self._restore_last
-        if not path or not self.load_file(path):
-            self._show_welcome()
 
-    # ── 状态持久化 ────────────────────────────────────────────────────────────
+    def _init_view(self):
+        early = self._tab()
+        sessions = list(self._recovery.pending())
+        if not sessions and not early and not self._initial_file:
+            try:
+                saved = json.loads(self._settings.value('session', ''))
+                if valid_session(saved):
+                    sessions.append(saved)
+            except (ValueError, TypeError):
+                pass
+        selected = None
+        recovered = 0
+        for session in sessions:
+            for i, item in enumerate(session['tabs']):
+                path = item['path']
+                existing = self._find_tab(path) if path else None
+                if 'draft' in item:
+                    td = _TabData(path=path if existing is None else '', text=item['draft'],
+                                  modified=True, recovered=True, encoding=item['encoding'],
+                                  newline=item['newline'], disk_hash=bytes.fromhex(item['hash']) or None)
+                    recovered += 1
+                elif path and existing is None:
+                    try:
+                        td = _read_document(path)
+                    except (OSError, ValueError):
+                        continue
+                else:
+                    continue
+                td.cursor, td.scroll_y = item['cursor'], item['scroll']
+                mark = item.get('mark')
+                if type(mark) is int and 0 <= mark <= td.text.count('\n'):
+                    td.set_mark(mark)
+                if item.get('anchor'):
+                    td.anchor = tuple(item['anchor'])
+                idx = self._insert_tab(td)
+                if i == session.get('active') or selected is None:
+                    selected = idx
+        if not early:
+            if selected is not None:
+                self._activate_tab(selected)
+            path = self._initial_file or (self._restore_last if not self._tabs else '')
+            if path:
+                self.load_file(path)
+            if self._tab() is None:
+                self._show_welcome()
+        if recovered:
+            if self._tab().recovered and not self._edit_mode:
+                self.toggle_edit()
+            self._flush_drafts()
+            self.statusBar().showMessage(f'已找回 {recovered} 份草稿，请检查后按 Ctrl+S 保存', 12000)
+
+    def _session(self, *, drafts):
+        tabs = []
+        active = 0
+        for td in self._tabs:
+            if td.path == GUIDE or (not td.path and not (drafts and td.modified)):
+                continue
+            if td is self._tab():
+                active = len(tabs)
+            entry = dict(path=td.path, cursor=td.cursor, scroll=td.scroll_y, anchor=td.anchor, mark=td.mark)
+            if drafts and td.modified:
+                entry.update(draft=td.text, encoding=td.encoding, newline=td.newline,
+                             hash=td.disk_hash.hex() if td.disk_hash else '')
+            tabs.append(entry)
+        return dict(tabs=tabs, active=active)
+
+    def _flush_drafts(self, *, capture=True):
+        self._draft_timer.stop()
+        if capture:
+            self._capture_tab()
+        try:
+            dirty = any(td.modified for td in self._tabs)
+            self._recovery.save(self._session(drafts=True) if dirty else None)
+        except OSError as ex:
+            self.statusBar().showMessage(f'本地草稿写入失败：{ex}', 8000)
 
     def _restore_state(self):
         theme = self._settings.value('theme', 'light')
         if theme in THEMES:
             self.theme = theme
-            self.titlebar.apply_theme(theme)
-            self._apply_tab_theme(theme)
-            self.search_bar.apply_theme(theme)
-            self.editor.apply_theme(theme)
-
+        self.serif = self._settings.value('serif', False, type=bool)
+        self.cat.animate = self._settings.value('animate_cat', True, type=bool)
+        self._sidebar_pref = {'on': True, 'off': False}.get(self._settings.value('sidebar', 'auto'))
+        width = self._settings.value('sidebar_width', 236, type=int)
+        self.workspace.setSizes([max(186, min(380, width)), max(480, self.width() - width)])
+        self._zoom = max(60, min(200, self._settings.value('zoom', 100, type=int)))
         pos  = self._settings.value('pos')
         size = self._settings.value('size')
         if isinstance(pos, QPoint):
@@ -2069,6 +1804,12 @@ class TypeRedWindow(QMainWindow):
 
     def _save_state(self):
         self._settings.setValue('theme',     self.theme)
+        self._settings.setValue('serif', self.serif)
+        self._settings.setValue('animate_cat', self.cat.animate)
+        self._settings.setValue('zoom', self._zoom)
+        self._settings.setValue('sidebar', {True: 'on', False: 'off', None: 'auto'}[self._sidebar_pref])
+        if not self.sidebar.isHidden() and self.sidebar.width() >= 186:
+            self._settings.setValue('sidebar_width', self.sidebar.width())
         # 最大化时保存最大化前的尺寸，避免下次启动以全屏大小打开
         if self.isMaximized() and self._pre_max_geo is not None:
             self._settings.setValue('pos',  self._pre_max_geo.topLeft())
@@ -2076,7 +1817,8 @@ class TypeRedWindow(QMainWindow):
         else:
             self._settings.setValue('pos',  self.pos())
             self._settings.setValue('size', self.size())
-        self._settings.setValue('last_file', self.current_file)
+        self._settings.setValue('last_file', self.current_file if self.current_file != GUIDE else '')
+        self._settings.setValue('session', json.dumps(self._session(drafts=False)))
 
     def closeEvent(self, e):
         self._capture_tab()
@@ -2085,6 +1827,11 @@ class TypeRedWindow(QMainWindow):
                 e.ignore()
                 return
         self._save_state()
+        self._draft_timer.stop()
+        try:
+            self._recovery.close()
+        except OSError as ex:
+            self.statusBar().showMessage(f'无法清理恢复文件：{ex}', 8000)
         self._stop_chunked_workers()
         if self._preview_tmp:
             _cleanup_typered_tmp(self._preview_tmp)
@@ -2097,17 +1844,21 @@ class TypeRedWindow(QMainWindow):
         return self._settings.value('recent_files', []) or []
 
     def _add_recent(self, path: str):
+        if path == GUIDE:
+            return
         recent = self.get_recent_files()
         if path in recent:
             recent.remove(path)
         recent.insert(0, path)
         self._settings.setValue('recent_files', recent[:MAX_RECENT])
+        if self.sidebar.recent:
+            self.sidebar.populate()
 
     def clear_recent_files(self):
         self._settings.setValue('recent_files', [])
-
-    # ── 快捷键 ────────────────────────────────────────────────────────────────
-
+        self.home.refresh()
+        if self.sidebar.recent:
+            self.sidebar.populate()
 
     def _goto_line(self):
         """Ctrl+G 跳转到指定行"""
@@ -2145,13 +1896,35 @@ class TypeRedWindow(QMainWindow):
         QShortcut(QKeySequence('Alt+Left'),     self).activated.connect(self._nav_back)
         QShortcut(QKeySequence('Alt+Right'),    self).activated.connect(self._nav_forward)
 
+        for key, action in [('Ctrl+\\', self.toggle_sidebar), ('Ctrl+M', self.toggle_mark),
+                            ('F11', self.toggle_focus), ('F1', self.open_guide),
+                            ('Ctrl+W', lambda: self._close_tab(self._current_tab_idx)),
+                            ('Ctrl+Tab', lambda: self._cycle_tab(1)), ('Ctrl+Shift+Tab', lambda: self._cycle_tab(-1)),
+                            ('Ctrl+Shift+M', lambda: self.set_mode((self.mode + 1) % 3))]:
+            QShortcut(QKeySequence(key), self).activated.connect(action)
+
+    def _cycle_tab(self, step):
+        if self._tabs:
+            self.tab_bar.setCurrentIndex((self._current_tab_idx + step) % len(self._tabs))
+
     def _escape(self):
-        if self.view:
-            self.view.page().runJavaScript("document.querySelector('#img-overlay.active')?.click()")
-        if self.search_bar.isVisible():
-            self.search_bar.hide_bar()
+        def dismiss(closed_image):
+            if closed_image:
+                return
+            if self.search_bar.isVisible():
+                self.search_bar.hide_bar()
+            elif self._focus_mode:
+                self.toggle_focus()
+        if self._preview_ready and self.view:
+            self.view.page().runJavaScript(
+                "(() => {const el = document.querySelector('#img-overlay.active'); el?.click(); return !!el;})()",
+                0, dismiss)
+        else:
+            dismiss(False)
 
     def _toggle_search(self):
+        if not self._tab():
+            return
         if self._edit_mode:
             self.search_bar.set_target(self.editor)
         else:
@@ -2193,29 +1966,11 @@ class TypeRedWindow(QMainWindow):
 
     # ── 欢迎页 ────────────────────────────────────────────────────────────────
 
-    def _build_welcome_page(self):
-        """用 QTextBrowser 渲染欢迎页（原生 Qt，无需 WebView，即时显示）。"""
-        welcome_md = self._load_welcome_md()
-        if not welcome_md:
-            self._welcome_page.setPlainText(f'Welcome to {APP_NAME}')
-            return
-        body, toc = render_markdown(welcome_md)
-        css_content = _load_css()
-        toc_block = f'<nav id="toc">{toc}</nav>' if toc.strip() else ''
-        html = f"""<!DOCTYPE html>
-<html class="{self.theme}">
-<head><meta charset="utf-8"><title>{APP_NAME}</title>
-<style>{css_content}</style>
-<style>{pygments_css(self.theme)}</style>
-</head>
-<body><div id="layout">{toc_block}<article id="content">{body}</article></div></body>
-</html>"""
-        self._welcome_page.setHtml(html)
-
-    # ── 懒加载 WebView ────────────────────────────────────────────────────────
+    def open_guide(self):
+        self.load_file(GUIDE)
 
     def _ensure_view(self):
-        """按需创建 QWebEngineView，替换 QTextBrowser 欢迎页。"""
+        """各个标签共用一个预览视图。"""
         if self.view is not None:
             return
         from PySide6.QtWebEngineWidgets import QWebEngineView
@@ -2233,16 +1988,14 @@ class TypeRedWindow(QMainWindow):
                 return False
         self.view = QWebEngineView()
         self.view.setPage(_Page(self, self.view))
-        self.view.loadFinished.connect(self._preview_loaded)
+        self.view.loadFinished.connect(lambda ok: self._check_preview() if ok else None)
         self.view.setAcceptDrops(False)
         self._drag_filter = DragFilter(self)
         self.view.installEventFilter(self._drag_filter)
-        self._view_ready = True
-        idx = self.splitter.indexOf(self._welcome_page)
-        self.splitter.insertWidget(idx, self.view)
-        self._welcome_page.hide()
-        self._welcome_page.deleteLater()
-        self._welcome_page = None
+        self.view.page().scrollPositionChanged.connect(self._preview_scrolled)
+        self.view.page().setBackgroundColor(QColor(PALETTE[self.theme].paper))
+        self.splitter.insertWidget(0, self.view)
+        self.view.setZoomFactor(self._zoom / 100)
         self.search_bar.set_view(self.view)
 
     def _follow_link(self, url: QUrl):
@@ -2258,53 +2011,64 @@ class TypeRedWindow(QMainWindow):
         else:
             self.statusBar().showMessage('无法打开此类链接', 5000)
 
-    def _preview_loaded(self, ok: bool):
-        # 上一页可能在下一份长文的后台渲染期间才加载完成。
-        if not ok or self._page_generation != self._render_generation:
+    def _check_preview(self):
+        # 拒绝链接导航后紧接着换页时，Qt 可能合并加载信号。只认当前 DOM。
+        generation = self._page_generation
+        if self._preview_ready or generation != self._render_generation:
             return
+
+        def checked(ready):
+            if ready and generation == self._render_generation and not self._preview_ready:
+                self._preview_loaded()
+
+        self.view.page().runJavaScript(
+            f"document.documentElement?.dataset.preview === '{generation}' && "
+            "document.readyState === 'complete'", 0, checked)
+
+    def _preview_loaded(self):
         self._preview_ready = True
+        self._position_timer.start()
         self._restore_location()
         query = self.search_bar.input.text()
         if query and self.search_bar.isVisible() and not self._edit_mode:
             self.search_bar._search(query)
 
+
     def _restore_location(self):
         if not self._preview_ready:
             return
         if self._pending_location is None:
-            self._sync_preview_scroll()
+            if self.mode == 0 and self._pending_source_line is not None:
+                line = self._pending_source_line
+                self._pending_source_line = None
+                self.view.page().runJavaScript(f'window.typeRedScrollToLine?.({line}, 0)')
+            else:
+                self._sync_panes()
             return
-        fragment, y = self._pending_location
-        self._pending_location = self._pending_scroll_ratio = None
+        fragment, y, anchor = self._pending_location
+        self._pending_location = self._pending_source_line = None
+        self._preview_scrolled()
         if fragment:
             self.view.page().runJavaScript(f'window.typeRedJump?.({json.dumps(fragment)})')
+        elif anchor:
+            line, offset = anchor
+            self.view.page().runJavaScript(f'window.typeRedScrollToLine?.({line}, {offset})')
         elif y > 0:
             self.view.page().runJavaScript(
                 f'if (document.body.scrollHeight - innerHeight < {y}) window.typeRedLoadAll?.();'
-                f'window.scrollTo(0, {y});'
-            )
-
-    def _load_welcome_md(self) -> str:
-        try:
-            with open(os.path.join(BASE_DIR, 'frontend', 'welcome.md'), encoding='utf-8') as f:
-                md = f.read()
-        except Exception:
-            return ''
-        return md.replace('__APP_NAME__', APP_NAME).replace('__VERSION__', VERSION)
+                f'window.scrollTo(0, {y});')
 
     def _show_welcome(self):
         self._render_generation += 1
+        self._preview_ready = False
         self._loading_overlay.hide()
-        welcome_md = self._load_welcome_md()
-        if not welcome_md:
-            return
-        # 如果在 WebView 尚未就绪时被调用，直接返回（QTextBrowser 已显示欢迎页）
-        if self.view is None:
-            return
-        body, toc = render_markdown(welcome_md)
-        self._set_page_html(build_page(body, toc, self.theme, APP_NAME))
-
-    # ── 文件监听器辅助 ────────────────────────────────────────────────────────
+        self._focus_mode = False
+        if self._chunked_worker:
+            self._chunked_worker.requestInterruption()
+        self.search_bar.hide_bar()
+        if self.view:
+            self.view.setHtml('')
+        self._layout_studio()
 
     def _suspend_watcher(self):
         if self.current_file and self.current_file in self._watcher.files():
@@ -2335,7 +2099,7 @@ class TypeRedWindow(QMainWindow):
         if idx is not None:
             if idx == self._current_tab_idx:
                 if fragment:
-                    self._pending_location = (fragment, 0)
+                    self._pending_location = (fragment, 0, None)
                     self._restore_location()
                 return True
             self._capture_tab()
@@ -2374,12 +2138,12 @@ class TypeRedWindow(QMainWindow):
     def _save_tab(self, td: _TabData, *, save_as=False, automatic=False) -> bool:
         active = td is self._tab()
         path = td.path
-        if td.is_xmind and not save_as:
-            self.statusBar().showMessage('XMind 为只读，请使用另存为导出 Markdown', 5000)
+        if td.read_only and not save_as:
+            self.statusBar().showMessage('此文档为只读，可另存为 Markdown', 5000)
             return False
         if save_as or not path:
             path, _ = QFileDialog.getSaveFileName(
-                self, '另存为', td.path or 'untitled.md', 'Markdown 文件 (*.md);;文本文件 (*.txt)'
+                self, '另存为', 'TypeRed 使用手册.md' if td.path == GUIDE else td.path or 'untitled.md', 'Markdown 文件 (*.md);;文本文件 (*.txt)'
             )
             if not path:
                 return False
@@ -2392,6 +2156,9 @@ class TypeRedWindow(QMainWindow):
                 self.statusBar().showMessage('请选择 Markdown 或文本文件名', 6000)
                 return False
             path = os.path.abspath(path)
+            if os.path.normcase(path) == os.path.normcase(GUIDE):
+                self.statusBar().showMessage('内置手册为只读，请另选文件', 5000)
+                return False
             other = self._find_tab(path)
             if other is not None and self._tabs[other] is not td:
                 self.statusBar().showMessage('目标已在其他标签中打开，请另选文件', 6000)
@@ -2418,7 +2185,9 @@ class TypeRedWindow(QMainWindow):
         td.path = path
         td.disk_hash = signature
         td.encoding = encoding
-        td.modified = td.is_xmind = False
+        td.modified = td.is_xmind = td.recovered = False
+        if td.document is not None:
+            td.document.setModified(False)
         if not same:
             self._add_recent(path)
         if active:
@@ -2435,11 +2204,11 @@ class TypeRedWindow(QMainWindow):
         else:
             idx = next(i for i, item in enumerate(self._tabs) if item is td)
             self.tab_bar.setTabText(idx, os.path.basename(path))
+        self._flush_drafts()
+        self.cat.react('saved')
         label = '自动保存' if automatic else '已保存'
         message = f'{label}：{os.path.basename(path)}'
         self.statusBar().showMessage(message, 2000)
-        if not automatic:
-            self._toast.show_message(message)
         return True
 
     def _new_file(self):
@@ -2466,16 +2235,18 @@ class TypeRedWindow(QMainWindow):
             self.statusBar().showMessage(f'重新加载失败：{ex}', 6000)
             return
         self._capture_tab()
-        fresh.cursor, fresh.scroll_y = old.cursor, old.scroll_y
+        fresh.cursor, fresh.scroll_y, fresh.anchor = old.cursor, old.scroll_y, old.anchor
+        fresh.set_mark(old.mark)
         self._tabs[self._current_tab_idx] = fresh
         self._activate_tab(self._current_tab_idx, push_history=False)
+        self._flush_drafts()
         self.statusBar().showMessage('已从磁盘重新加载', 2000)
 
     def _autosave(self):
         if QApplication.activeModalWidget() is not None:
             return
         td = self._tab()
-        if self._edit_mode and td and td.modified and td.path and not td.is_xmind:
+        if self._edit_mode and td and td.modified and td.path and not td.read_only and not td.recovered:
             self._capture_tab()
             self._save_tab(td, automatic=True)
 
@@ -2497,138 +2268,307 @@ class TypeRedWindow(QMainWindow):
 
     # ── 编辑模式 ──────────────────────────────────────────────────────────────
 
+
     def toggle_edit(self):
-        self.search_bar.hide_bar()
-        if not self._edit_mode and self._is_xmind:
-            self.statusBar().showMessage('XMind 导入内容为只读，请使用另存为导出 Markdown')
+        self.set_mode(0 if self._edit_mode else 1)
+
+    def set_mode(self, mode):
+        if mode == self.mode:
             return
-        if not self._edit_mode:
-            if self._tab() is None:
-                self._activate_tab(self._insert_tab(_TabData()))
-            self._edit_mode = True
-            self.editor.set_text(self._current_text)  # 无文件时为空白
-            self._cached_text = self._current_text
-            self.editor.setReadOnly(False)
-            self.editor.setVisible(True)
-            w = self.width()
-            self.splitter.setSizes([w // 2, w // 2])
-            self.editor.setFocus()
-        else:
-            self._edit_mode = False
-            text = self._cached_text or self.editor.toPlainText()
-            self._current_text = text
-            self._cached_text = text
-            td = self._tab()
-            if td:
-                td.text = text
-            self.editor.setVisible(False)
-            #260914 Red widget(0)=预览：退出编辑回到纯阅读，预览占满、编辑器清零
-            self.splitter.setSizes([self.width(), 0])
-        self.titlebar.set_edit_active(self._edit_mode)
+        if self.search_bar.isVisible():
+            self.search_bar.hide_bar()
+        if self._tab() is None and mode:
+            self._activate_tab(self._insert_tab(_TabData()))
+        old = self.mode
         if self._edit_mode:
-            self._reposition_cat()
-            self._cat_movie.start()
+            self._capture_tab()
+            self._current_text = self._cached_text = self.editor.toPlainText()
+            top_line = self.editor.firstVisibleBlock().blockNumber()
+        elif mode:
+            self.editor.attach(self._tab())
+            self.editor.setReadOnly(self._tab().read_only)
+        self.mode = mode
+        self._edit_mode = mode != 0
+        self._layout_studio()
+        if self._edit_mode:
+            self.editor.setFocus()
+        if mode == 2:
+            self._preview_timer.stop()
+            self._scroll_timer.stop()
+            self._position_timer.stop()
+            self._render_generation += 1
+            self._loading_overlay.hide()
+            self._preview_ready = False
+            self._last_render_key = None
+            if self._chunked_worker:
+                self._chunked_worker.requestInterruption()
+            self._pending_location = self._pending_source_line = None
+            self._source_outline()
+            if old == 0 and self._tab().anchor:
+                self._scroll_source(self._tab().anchor[0])
+        elif old == 2 and self._tab():
+            self._pending_location = None
+            self._pending_source_line = top_line
+            self._update_preview()
+        elif mode == 1:
+            self._preview_scrolled()
+        self._update_status_bar()
+
+    def toggle_sidebar(self):
+        if self._tab():
+            self._sidebar_pref = self.sidebar.isHidden()
+            self._layout_studio()
+
+    def toggle_focus(self):
+        if self._tab():
+            self._focus_mode = not self._focus_mode
+            self._layout_studio()
+
+    def set_serif(self, enabled):
+        self.serif = enabled
+        if self.view:
+            self.view.page().runJavaScript(f"document.body.classList.toggle('serif', {json.dumps(enabled)})")
+
+    def set_zoom(self, value):
+        self._zoom = max(60, min(200, value))
+        self._zoom_buttons[1].setText(f'{self._zoom}%')
+        if self.view:
+            self.view.setZoomFactor(self._zoom / 100)
+
+    def _layout_studio(self):
+        opened = self._tab() is not None
+        focus = self._focus_mode and opened
+        self.stack.setCurrentWidget(self.workspace if opened else self.home)
+        self.titlebar.setVisible(not focus)
+        self.titlebar.refresh()
+        self.statusBar().setVisible(not focus)
+        self._leave_focus.setVisible(focus)
+        self._leave_focus.move(self.width()-50, 12)
+        self._leave_focus.raise_()
+        side = self._sidebar_pref
+        if side is None:
+            side = self.width() >= (1110 if self.mode == 1 else 845)
+        self.sidebar.setVisible(opened and side and not focus)
+        if not opened:
+            self.home.refresh()
+        if self.view:
+            self.view.setVisible(opened and self.mode != 2)
+        self.editor.setVisible(opened and self._edit_mode)
+        if opened and self.mode == 1 and min(self.splitter.sizes(), default=0) == 0:
+            self.splitter.setSizes([500, 500])
+        self.cat.dock(self.sidebar.ridge if opened else self.home.hero)
+        self._state.setVisible(opened)
+        self._focus_btn.setVisible(opened)
+        self._progress.setVisible(opened and self.mode != 2)
+        for btn in self._zoom_buttons:
+            btn.setVisible(opened and self.mode != 2 and self.width() >= 820)
+
+    def _outline(self, entries):
+        if isinstance(entries, str):
+            entries = [(slug, html.unescape(name), int(level)) for slug, name, level in
+                       re.findall(r'<a href="#([^"]+)" title="([^"]*)" data-level="([234])"', entries)]
+        if entries != self.sidebar.outline:
+            self.sidebar.outline = entries
+            if not self.sidebar.recent:
+                self.sidebar.populate()
+
+    def _source_outline(self):
+        entries, fence = [], ''
+        for i, line in enumerate(self._cached_text.splitlines()):
+            if fence:
+                if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
+                    fence = ''
+                continue
+            start = re.match(r' {0,3}(`{3,}|~{3,})', line)
+            if start:
+                fence = start[1]
+                continue
+            m = re.match(r' {0,3}(#{2,4})\s+(.+)', line)
+            if m:
+                entries.append((i, m[2].strip(), len(m[1])))
+        self._outline(entries)
+
+    def jump_to_heading(self, slug):
+        if self.mode == 2:
+            if isinstance(slug, int):
+                self._scroll_source(slug, move_cursor=True)
         else:
-            self._cat_bounce_active = False
-            self._cat_bounce_timer.stop()
-            self._cat_idle_timer.stop()
-            self._reposition_cat()
-            self._cat_movie.start()
+            self._pending_location = (slug, 0, None)
+            self._restore_location()
 
-    def _cat_typing(self):
-        if not self._edit_mode:
+    def _scroll_source(self, line, *, move_cursor=False):
+        block = self.editor.document().findBlockByNumber(line)
+        if block.isValid():
+            if move_cursor:
+                self.editor.setTextCursor(QTextCursor(block))
+                self.editor.setFocus()
+            self.editor.verticalScrollBar().setValue(block.firstLineNumber())
+
+    def clear_mark(self):
+        td = self._tab()
+        if td is not None:
+            td.set_mark(None)
+            self.cat.wake()
+            self.statusBar().showMessage('已取消本页标记', 1600)
+
+    def toggle_mark(self):
+        td = self._tab()
+        if td is None:
+            self.open_guide()
             return
-        if not self._cat_bounce_active:
-            self._cat_bounce_active = True
-            self._cat_bounce_phase = 0
-            self._cat_movie.stop()
-            self._cat_bounce_timer.start()
-        self._cat_idle_timer.start()
-
-    def _cat_stop_bounce(self):
-        self._cat_bounce_active = False
-        self._cat_bounce_timer.stop()
-        self._reposition_cat()
-        self._cat_movie.start()
-
-    def _cat_bounce_step(self):
-        if not self._cat_bounce_active:
-            return
-        self._cat_bounce_phase += 1
-        offset = math.sin(self._cat_bounce_phase * 0.25) * 10
-        cw = self.centralWidget()
-        if cw:
-            if self._edit_mode:
-                base_x = self.splitter.widget(0).width() + 8  # 编辑器左缘（widget(0)=预览）
+        use_editor = self._edit_mode and (not self._preview_ready or self._preview_timer.isActive())
+        if td.mark is not None:
+            line = td.mark
+            if use_editor:
+                self._scroll_source(line, move_cursor=True)
+            elif self._preview_ready:
+                self.view.page().runJavaScript(f'window.typeRedScrollToLine?.({line}, 0)')
             else:
-                base_x = 8
-            self._cat_label.move(int(base_x + offset), cw.height() - self._cat_label.height() - 8)
+                return
+            td.set_mark(None)
+            self.cat.react('return')
+            self.statusBar().showMessage('已回到标记的段落', 2000)
+            return
+        generation = self._render_generation
+
+        def remember(line):
+            if (self._tab() is not td or generation != self._render_generation
+                    or not isinstance(line, (int, float)) or line < 0):
+                return
+            td.set_mark(int(line))
+            self.cat.react('marked')
+            self.statusBar().showMessage('已记住这一段。再次点击小猫或按 Ctrl+M 返回', 3200)
+
+        if use_editor:
+            remember(self.editor.firstVisibleBlock().blockNumber())
+        elif self._preview_ready:
+            self.view.page().runJavaScript('window.typeRedTopLine?.(true)', 0, remember)
 
     def _on_editor_changed(self):
-        if not self._modified:
-            self._modified = True
-            td = self._tab()
-            if td:
-                td.modified = True
+        td = self._tab()
+        if td is None:
+            return
+        self.cat.react('typing')
+        modified = td.recovered or self.editor.document().isModified()
+        if modified != self._modified:
+            self._modified = td.modified = modified
             self._update_title()
+        if not self._draft_timer.isActive():
+            self._draft_timer.start()
+        if td.mark_cursor is not None:
+            td.mark = td.mark_cursor.blockNumber()
         self._preview_timer.start()
-        # 缓存 toPlainText 避免 _update_preview 重复调用
         self._cached_text = self.editor.toPlainText()
         self._status_timer.start()
 
+    def _update_file_state(self):
+        td = self._tab()
+        if not td:
+            return
+        state = ('只读' if td.read_only else '找回的草稿' if td.recovered else '未保存'
+                 if td.modified or not td.path else '已保存')
+        self._state.setText(state)
+        self._state.setEnabled(not td.read_only and (td.modified or not td.path))
+        c = PALETTE[self.theme]
+        saved = not td.modified and bool(td.path)
+        self._state.setIcon(glyph('check' if saved else 'save', c.muted if saved else c.accent))
+
     def _update_status_bar(self):
-        #260828 Red 编辑中 _current_text 只在 load/save/切标签时更新，实时文本在
-        # 编辑器里。原先一律读 _current_text，导致打字时行数/词数/字符数卡在上次
-        # 保存的值（新建文档更是一直停在欢迎语）。这里直接问编辑器要当前内容——
-        # 本方法有 200ms 去抖，不走 _cached_text 是为了避免切标签后残留旧文本。
-        text = self.editor.toPlainText() if self._edit_mode else self._current_text
-        if not self.current_file and not text:
-            self._status_label.setText(
-                f'{APP_NAME} v{VERSION}  |  拖入 .md 文件或点击「打开」'
-            )
+        td = self._tab()
+        if not td:
+            self._status_label.setText(f'  {APP_NAME}    /    {VERSION}')
             return
-        path = self.current_file
-        fmt = 'XMind' if self._is_xmind else 'Markdown'
-        size_kb = max(1, os.path.getsize(path) // 1024) if path and os.path.isfile(path) else 0
-        lines = text.count('\n') + 1
-        chars = len(text)
-        words = len(text.split()) if text.strip() else 0
-        self._status_label.setText(
-            f'{os.path.basename(path) if path else "untitled.md"}'
-            f'  |  {fmt}  |  {lines} 行  |  {size_kb} KB'
-            f'  |  {words} 词  ·  {chars} 字符'
-        )
+        text = self._cached_text if self._edit_mode else self._current_text
+        encoding = 'XMind' if td.is_xmind else td.encoding.upper().replace('-SIG', ' BOM')
+        self._line_count = text.count('\n') + 1
+        info = f'{self._line_count:,} 行     {len(text):,} 字符'
+        if self.width() >= 840:
+            try:
+                size = os.path.getsize(td.path)
+            except OSError:
+                size = 0
+            info += f'     {len(text.split()):,} 词     {size/1024:.1f} KB'
+        self._status_label.setText(f'   {info}       {encoding}')
+        self._update_file_state()
 
-    def _sync_preview_scroll(self):
-        ratio = self._pending_scroll_ratio
-        if ratio is None or not self._preview_ready:
-            return
-        self._pending_scroll_ratio = None
-        if not self.view:
-            return
-        js = f'''
-            var ms = Math.max(0, document.body.scrollHeight - window.innerHeight);
-            window.scrollTo(0, ms * {ratio});
-        '''
-        self.view.page().runJavaScript(js)
+    def _editor_scrolled(self, *_):
+        if self.mode == 2:
+            self.sidebar.highlight_source(self.editor.firstVisibleBlock().blockNumber())
+        if self.mode == 1 and not self._aligning_editor and self._pending_location is None:
+            self._sync_serial += 1
+            self._pending_source_line = self.editor.firstVisibleBlock().blockNumber()
+            self._scroll_timer.start()
 
-    def _sync_preview_from_cursor(self):
-        if not self._edit_mode:
+    def _remember_location(self):
+        td = self._tab()
+        if td is None or not self._preview_ready or not self.view:
             return
-        text = self._cached_text or self.editor.toPlainText()
-        if not text:
+        generation = self._render_generation
+
+        def remember(value):
+            if td is self._tab() and generation == self._render_generation and isinstance(value, str):
+                parts = value.split('|', 2)
+                if len(parts) != 3:
+                    return
+                value, slug, percent = parts
+                if percent.isdigit():
+                    self._progress.setText(f'阅读 {percent}%    ')
+                self.sidebar.highlight(slug)
+                if re.fullmatch(r'[0-9]{1,9}:-?[0-9]{1,9}', value):
+                    td.anchor = tuple(map(int, value.split(':')))
+
+        self.view.page().runJavaScript(
+            "[window.typeRedReadingPosition?.(), window.typeRedSection?.(), "
+            f"window.typeRedProgress?.({self._line_count})].join('|')", 0, remember)
+
+    def _preview_scrolled(self, position=None):
+        if self._preview_ready and self._tab():
+            if position is not None:
+                self._tab().anchor = None
+            self._position_timer.start()
+        if self._edit_mode and self._preview_ready and self._pending_source_line is None:
+            self._sync_serial += 1
+            self._scroll_timer.start()
+
+    def _sync_panes(self):
+        if self.mode != 1 or not self._preview_ready or not self.view:
             return
-        ratio = self.editor.textCursor().position() / max(len(text), 1)
-        self._pending_scroll_ratio = ratio
-        QTimer.singleShot(50, self._sync_preview_scroll)
+        if self._pending_source_line is not None:
+            line = self._pending_source_line
+            self._pending_source_line = None
+            self.view.page().runJavaScript(f'window.typeRedScrollToLine?.({line})')
+            return
+        serial = self._sync_serial
+        generation = self._render_generation
+
+        def align(line):
+            if (self.mode != 1 or not isinstance(line, (float, int)) or line < 0
+                    or serial != self._sync_serial or generation != self._render_generation):
+                return
+            self._aligning_editor = True
+            try:
+                self._scroll_source(int(line))
+            finally:
+                self._aligning_editor = False
+
+        self.view.page().runJavaScript('window.typeRedTopLine?.()', 0, align)
 
     def _update_preview(self):
+        if self.mode == 2:
+            self._source_outline()
+            if self._pending_location:
+                fragment, _, anchor = self._pending_location
+                self._pending_location = None
+                if anchor and not fragment:
+                    self._scroll_source(anchor[0])
+            return
         self._ensure_view()
         if self._edit_mode:
             text = self._cached_text or self.editor.toPlainText()
         else:
             text = self._current_text
         if not text and not self.current_file:
+            self._outline([])
             self._render_generation += 1
             self._loading_overlay.hide()
             self._last_render_key = None
@@ -2649,7 +2589,7 @@ class TypeRedWindow(QMainWindow):
             if self._pending_location is not None:
                 self._restore_location()
             else:
-                self._sync_preview_from_cursor()
+                self._editor_scrolled()
             return
         changed_document = self._last_render_key is None or self._last_render_key[1] != document_key
         self._last_render_key = key
@@ -2657,11 +2597,9 @@ class TypeRedWindow(QMainWindow):
         self._render_generation += 1
         request_id = self._render_generation
         if self._edit_mode:
-            self._pending_scroll_ratio = self.editor.textCursor().position() / max(len(text), 1)
-        else:
-            self._pending_scroll_ratio = None
-        self._set_loading_theme()
-        self._loading_overlay.move(self._loading_overlay.parent().width() - self._loading_overlay.width() - 20, 44)
+            self._pending_source_line = self.editor.firstVisibleBlock().blockNumber()
+        self._loading_overlay.adjustSize()
+        self._loading_overlay.move(self.width() - self._loading_overlay.width() - 22, 64)
         self._loading_overlay.show()
         self._loading_overlay.raise_()
         self._loading_overlay.repaint()
@@ -2690,7 +2628,7 @@ class TypeRedWindow(QMainWindow):
         self._last_render_key = None
         self._loading_overlay.hide()
         self._preview_ready = False
-        self._pending_location = self._pending_scroll_ratio = None
+        self._pending_location = self._pending_source_line = None
         message = f'渲染失败：{error}'
         self.statusBar().showMessage(message)
         self._page_generation = self._render_generation
@@ -2703,16 +2641,18 @@ class TypeRedWindow(QMainWindow):
             old.requestInterruption()
             old.quit()
         worker = _ChunkedRenderWorker(text, title, request_id, parent=self)
-        worker.finished.connect(self._on_chunked_render_done)
-        worker.finished.connect(lambda *_, w=worker: self._forget_chunked_worker(w))
+        worker.rendered.connect(self._on_chunked_render_done)
+        worker.finished.connect(self._forget_chunked_worker)
+        worker.finished.connect(worker.deleteLater)
         self._chunked_workers.append(worker)
         self._chunked_worker = worker
         worker.start()
 
-    def _forget_chunked_worker(self, worker):
+    def _forget_chunked_worker(self):
+        worker = self.sender()
         if worker in self._chunked_workers:
             self._chunked_workers.remove(worker)
-        if worker is self._chunked_worker and not worker.isRunning():
+        if worker is self._chunked_worker:
             self._chunked_worker = None
 
     def _stop_chunked_workers(self):
@@ -2730,7 +2670,8 @@ class TypeRedWindow(QMainWindow):
         self._loading_overlay.hide()
         if not self.view:
             return
-        page_html = build_page(body, toc, self.theme, title, is_xmind=self._is_xmind)
+        self._outline(toc)
+        page_html = build_page(body, '', self.theme, title, is_xmind=self._is_xmind)
         self._set_page_html(page_html)
 
     def _apply_chunked_result(self, body, remaining_json, toc, title):
@@ -2738,13 +2679,19 @@ class TypeRedWindow(QMainWindow):
         self._loading_overlay.hide()
         if not self.view:
             return
-        page_html = build_chunked_page(body, remaining_json, toc, self.theme, title)
+        self._outline(toc)
+        page_html = build_chunked_page(body, remaining_json, '', self.theme, title)
         self._set_page_html(page_html)
 
     def _set_page_html(self, page_html: str):
         """统一 setHtml / load 分发，处理 Chromium 2MB 限制。"""
         self._preview_ready = False
         self._page_generation = self._render_generation
+        page_html = page_html.replace('<html ', f'<html data-preview="{self._page_generation}" ', 1)
+        # 正常加载时这些单次回调直接返回。拦截导航丢失完成信号时补查一次。
+        QTimer.singleShot(450, self, self._check_preview)
+        if self.serif:
+            page_html = page_html.replace('<body>', '<body class="serif">', 1)
         try:
             # 文件自身作为基址，既能解析相对资源，也能正确解析 #章节。
             base_url = QUrl.fromLocalFile(self.current_file or os.path.join(BASE_DIR, 'welcome.md'))
@@ -2772,17 +2719,12 @@ class TypeRedWindow(QMainWindow):
         self._apply_chunked_result(body, remaining, toc, title)
 
     def _update_title(self):
-        if self.current_file:
-            name   = os.path.basename(self.current_file)
-            prefix = '* ' if self._modified else ''
-            self.setWindowTitle(f'{prefix}{name} — {APP_NAME}')
-            self.titlebar.lbl_title.setText(f'{prefix}{name}')
+        td = self._tab()
+        if td is not None:
+            self.setWindowTitle(('* ' if td.modified else '') + f'{td.label} — {APP_NAME}')
         else:
             self.setWindowTitle(f'{APP_NAME} v{VERSION}')
-            self.titlebar.lbl_title.setText(APP_NAME)
         self._update_tab_name()
-
-    # ── 导出 / 打印 ───────────────────────────────────────────────────────────
 
     def _export_source_text(self) -> str | None:
         """导出/打印共用的源文本，与 _update_preview 取值一致；无内容时提示并返回 None。"""
@@ -2796,66 +2738,65 @@ class TypeRedWindow(QMainWindow):
         return text
 
     def export_pdf(self):
+        self._print_or_pdf(pdf=True)
+
+    def export_html(self):
         text = self._export_source_text()
         if text is None:
             return
-        self._ensure_view()
-        default = os.path.splitext(self.current_file)[0] + '.pdf' if self.current_file else 'untitled.pdf'
-        save_path, _ = QFileDialog.getSaveFileName(self, '导出 PDF', default, 'PDF 文件 (*.pdf)')
-        if save_path and self.view:
-            self.view.page().printToPdf(save_path)
-            self.statusBar().showMessage(f'已导出：{save_path}')
-
-    def export_html(self):
-        """导出自包含 HTML：CSS/JS 内联，主题与 TOC 随当前预览。"""
-        text = self._export_source_text()
-        if text is None:
+        base = self.current_file or os.path.abspath('untitled.md')
+        path, option = QFileDialog.getSaveFileName(self, '导出 HTML', os.path.splitext(base)[0]+'.html',
+                                                   'HTML（嵌入本地图片） (*.html);;HTML（保留图片链接） (*.html)')
+        if not path or not self._valid_output(path, '.html'):
             return
         try:
             body, toc = render_markdown(text)
+            missing = 0
+            if '保留' not in option:
+                body, missing = embed_images(body, base)
+            page = build_page(body, toc, self.theme, self._tab().label, is_xmind=self._is_xmind)
+            write_output(path, page.encode())
         except Exception as ex:
-            self.statusBar().showMessage(f'渲染失败：{ex}')
+            self.statusBar().showMessage(f'导出失败：{ex}', 6000)
             return
-        title = os.path.basename(self.current_file) if self.current_file else APP_NAME
-        page_html = build_page(body, toc, self.theme, title, is_xmind=self._is_xmind)
-        default = os.path.splitext(self.current_file)[0] + '.html' if self.current_file else 'untitled.html'
-        save_path, _ = QFileDialog.getSaveFileName(self, '导出 HTML', default, 'HTML 文件 (*.html)')
-        if not save_path:
-            return
-        try:
-            with open(save_path, 'w', encoding='utf-8') as f:
-                f.write(page_html)
-        except OSError as ex:
-            self.statusBar().showMessage(f'导出失败：{ex}')
-            return
-        self.statusBar().showMessage(f'已导出：{save_path}')
+        detail = f'，{missing} 张图片未嵌入' if missing else ''
+        self.statusBar().showMessage(f'已导出 {path}{detail}', 5000)
+
+    def _valid_output(self, path, extension):
+        if not path.lower().endswith(extension) or self._find_tab(os.path.abspath(path)) is not None:
+            self.statusBar().showMessage(f'请另选一个 {extension} 文件', 6000)
+            return False
+        return True
 
     def print_document(self):
-        """系统打印。用隐藏 WebView 全量渲染（light 主题、无 TOC），
-        避免暗色主题打印白字、分块页漏打未加载部分。"""
-        from PySide6.QtPrintSupport import QPrintDialog, QPrinter
-        text = self._export_source_text()
-        if text is None:
-            return
-        if self._print_view is not None:
-            self.statusBar().showMessage('正在打印，请稍候')
-            return
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        dlg = QPrintDialog(printer, self)
-        dlg.setWindowTitle(f'打印 — {APP_NAME}')
-        if dlg.exec() != QDialog.DialogCode.Accepted:
-            return
-        try:
-            body, _toc = render_markdown(text)
-        except Exception as ex:
-            self.statusBar().showMessage(f'渲染失败：{ex}')
-            return
-        title = os.path.basename(self.current_file) if self.current_file else APP_NAME
-        page_html = build_page(body, '', 'light', title, is_xmind=self._is_xmind)
-        self._print_printer = printer
-        self._start_print_view(page_html)
+        self._print_or_pdf(pdf=False)
 
-    def _start_print_view(self, page_html: str):
+    def _print_or_pdf(self, *, pdf):
+        text = self._export_source_text()
+        if text is None or self._print_view is not None:
+            return
+        source = self.current_file or os.path.abspath('untitled.md')
+        self._pdf_path = ''
+        if pdf:
+            path, _ = QFileDialog.getSaveFileName(self, '导出 PDF', os.path.splitext(source)[0]+'.pdf', 'PDF (*.pdf)')
+            if not path or not self._valid_output(path, '.pdf'):
+                return
+            self._pdf_path = path
+        else:
+            from PySide6.QtPrintSupport import QPrintDialog, QPrinter
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            if QPrintDialog(printer, self).exec() != QDialog.Accepted:
+                return
+            self._print_printer = printer
+        try:
+            body, _ = render_markdown(text)
+            page = build_page(body, '', 'light', self._tab().label, is_xmind=self._is_xmind)
+            self._start_print_view(page, source)
+        except Exception as ex:
+            self._cleanup_print_view()
+            self.statusBar().showMessage(f'输出失败：{ex}', 6000)
+
+    def _start_print_view(self, page_html, source):
         from PySide6.QtWebEngineWidgets import QWebEngineView
         w = QWebEngineView()
         w.setAttribute(Qt.WA_DontShowOnScreen, True)
@@ -2863,35 +2804,45 @@ class TypeRedWindow(QMainWindow):
         w.loadFinished.connect(self._on_print_view_ready)
         w.printFinished.connect(self._on_print_finished)
         self._print_view = w
-        self._print_tmp = None
+        base_url = QUrl.fromLocalFile(source)
         if len(QUrl.toPercentEncoding(page_html)) > MAX_SET_HTML_ENCODED_BYTES:
-            # 同 _set_page_html：绕过 setHtml 2MB 限制，补 base href 保住相对图片
-            base_dir = (os.path.dirname(self.current_file) if self.current_file else BASE_DIR).replace('\\', '/')
-            page_html = page_html.replace('<head>', f'<head><base href="file:///{base_dir}/">', 1)
-            tmp = os.path.join(tempfile.gettempdir(), 'typered_print.html')
-            _cleanup_typered_tmp(tmp)
-            with open(tmp, 'w', encoding='utf-8') as f:
-                f.write(page_html)
-            self._print_tmp = tmp
-            w.load(QUrl.fromLocalFile(tmp))
+            base = html.escape(base_url.toString(QUrl.FullyEncoded), quote=True)
+            page_html = page_html.replace('<head>', f'<head><base href="{base}">', 1)
+            with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.html',
+                                             prefix='typered-print-', delete=False) as tmp:
+                self._print_tmp = tmp.name
+                tmp.write(page_html)
+            w.load(QUrl.fromLocalFile(self._print_tmp))
         else:
-            if self.current_file:
-                base_url = QUrl.fromLocalFile(os.path.dirname(self.current_file) + '/')
-            else:
-                base_url = QUrl(f'file:///{BASE_DIR}/')
             w.setHtml(page_html, base_url)
         w.show()
 
-    def _on_print_view_ready(self, ok: bool):
+    def _on_print_view_ready(self, ok):
         w = self._print_view
         if w is None:
             return
         if not ok:
             self._cleanup_print_view()
-            self.statusBar().showMessage('打印失败：页面加载失败')
+            self.statusBar().showMessage('输出失败：页面加载失败')
+        elif self._pdf_path:
+            w.page().printToPdf(self._pdf_ready)
+        else:
+            self.statusBar().showMessage('正在打印…')
+            w.print(self._print_printer)
+
+    def _pdf_ready(self, data):
+        if not self._pdf_path:
             return
-        self.statusBar().showMessage('正在打印…')
-        w.print(self._print_printer)
+        try:
+            content = bytes(data)
+            if not content.startswith(b'%PDF-'):
+                raise OSError('无效的 PDF')
+            write_output(self._pdf_path, content)
+            self.statusBar().showMessage(f'已导出 {self._pdf_path}', 5000)
+        except OSError as ex:
+            self.statusBar().showMessage(f'导出失败：{ex}', 6000)
+        finally:
+            self._cleanup_print_view()
 
     def _on_print_finished(self, ok: bool):
         self._cleanup_print_view()
@@ -2900,6 +2851,7 @@ class TypeRedWindow(QMainWindow):
     def _cleanup_print_view(self):
         w = self._print_view
         self._print_view = None
+        self._pdf_path = ''
         self._print_printer = None
         if w is not None:
             w.deleteLater()
@@ -2913,44 +2865,43 @@ class TypeRedWindow(QMainWindow):
         idx = (THEMES.index(self.theme) + 1) % len(THEMES)
         self.set_theme(THEMES[idx])
 
-    def set_theme(self, theme: str):
-        if theme == self.theme:
+
+    def _apply_appearance(self):
+        c = PALETTE[self.theme]
+        self.setStyleSheet(style(c))
+        if self.view:
+            self.view.page().setBackgroundColor(QColor(c.paper))
+        self.editor.apply_theme(self.theme)
+        self.search_bar.apply_theme(self.theme)
+        self._loading_overlay.setStyleSheet(f'padding:4px;background:{c.rail};color:{c.muted};border-radius:6px;')
+        self._leave_focus.setIcon(glyph('exit', c.muted))
+        self._leave_focus.setStyleSheet(f'background:{c.rail};border-radius:8px;')
+        recolor(self.statusBar(), c)
+        recolor(self.sidebar, c)
+        self.sidebar.populate()
+        self.sidebar.ridge.update()
+        self.home.hero.update()
+        self.set_zoom(self._zoom)
+        self._layout_studio()
+        self._update_status_bar()
+
+    def set_theme(self, theme):
+        if theme == self.theme or theme not in THEMES:
             return
         self.theme = theme
-        self.titlebar.apply_theme(theme)
-        self.titlebar.set_edit_active(self._edit_mode)
-        self.search_bar.apply_theme(theme)
-        self.editor.apply_theme(theme)
-        self._apply_tab_theme(theme)
-        self._set_loading_theme()
-        #260525 Red 猫猫边框跟随主题
-        _, _, border, _, _ = THEME_TB[theme]
-        self._cat_label.setStyleSheet('border-radius: 10px;')
-        if self.current_file or self._edit_mode:
-            self._update_preview()
-        else:
-            if self.view:
-                self._show_welcome()
-            elif self._welcome_page:
-                self._build_welcome_page()
-
-    def _set_loading_theme(self):
-        """Loading 覆盖层跟随主题。"""
-        if self.theme in ('dark', 'night'):
-            bg0, bg1, clr, bdr = 'rgba(20,20,30,0.88)', 'rgba(15,15,25,0.84)', '#8888aa', 'rgba(60,60,80,0.5)'
-        else:
-            bg0, bg1, clr, bdr = 'rgba(248,248,248,0.88)', 'rgba(238,238,238,0.84)', '#888', 'rgba(200,200,200,0.5)'
-        self._loading_overlay.setStyleSheet(f"""
-            QLabel {{
-                background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                    stop:0 {bg0}, stop:1 {bg1});
-                color: {clr};
-                font-size: 11px;
-                border: 1px solid {bdr};
-                border-radius: 4px;
-                padding: 2px 8px;
-            }}
-        """)
+        self._apply_appearance()
+        if self._tab() and self.mode != 2:
+            if self._preview_ready:
+                self._position_timer.start()
+                css = json.dumps(pygments_css(theme))
+                self.view.page().runJavaScript(
+                    f'document.documentElement.classList.remove(...{json.dumps(THEMES)});'
+                    f'document.documentElement.classList.add({json.dumps(theme)});'
+                    f'document.head.querySelectorAll("style")[1].textContent = {css};')
+                if self._last_render_key:
+                    self._last_render_key = (theme, *self._last_render_key[1:])
+            else:
+                self._update_preview()
 
     # ── 拖拽 ──────────────────────────────────────────────────────────────────
 
@@ -2986,11 +2937,11 @@ def main():
 
     initial_file = sys.argv[1] if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]) else ''
     win = TypeRedWindow(icon, initial_file)
-    # 有文件参数时提前初始化 WebView 以便加载内容；无文件时即刻弹窗（QTextBrowser 欢迎页）
+    # 有文件参数时提前初始化 WebView 以便加载内容；无文件时即刻弹窗
     if initial_file:
         win._init_view()
     win.show()
-    # 无文件时后台懒加载 WebView，用户感知不到
+    # 先显示原生首页，再处理文档恢复
     if not initial_file:
         QTimer.singleShot(600, win._init_view)
 
