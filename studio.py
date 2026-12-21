@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QHBoxLa
 
 
 class Ink(NamedTuple):
+    name: str
     paper: str
     rail: str
     well: str
@@ -28,11 +29,11 @@ class Ink(NamedTuple):
 
 
 PALETTE = {
-    'light': Ink('#fffefd','#f6f5f2','#ecebe7','#e5e3df','#28282a','#686866','#b43c36','#f8e6e2','#556261'),
-    'eye-care': Ink('#f2f7ef','#e9f0e5','#dce8d7','#d1dece','#25392c','#526854','#32684c','#d8e9da','#3b6655'),
-    'cream': Ink('#fff8e9','#f6eddb','#eee2ca','#e6d8be','#43372c','#78634b','#9d4528','#f3dfc7','#705d49'),
-    'dark': Ink('#20232a','#191c22','#2c3038','#383c46','#e3e5ea','#abb1be','#f29789','#473133','#8299a5'),
-    'night': Ink('#0e0f10','#141516','#232526','#2d2f30','#dadad8','#a3a5a5','#e6988e','#382625','#819295'),
+    'light': Ink('纸白', '#fffefd','#f6f5f2','#ecebe7','#e5e3df','#28282a','#686866','#b43c36','#f8e6e2','#556261'),
+    'eye-care': Ink('青竹', '#f2f7ef','#e9f0e5','#dce8d7','#d1dece','#25392c','#526854','#32684c','#d8e9da','#3b6655'),
+    'cream': Ink('麦色', '#fff8e9','#f6eddb','#eee2ca','#e6d8be','#43372c','#78634b','#9d4528','#f3dfc7','#705d49'),
+    'dark': Ink('暮色', '#20232a','#191c22','#2c3038','#383c46','#e3e5ea','#abb1be','#f29789','#473133','#8299a5'),
+    'night': Ink('深夜', '#0e0f10','#141516','#232526','#2d2f30','#dadad8','#a3a5a5','#e6988e','#382625','#819295'),
 }
 _PATHS = {
     'panel': 'M4 4h16q1 0 1 1v14q0 1-1 1H4q-1 0-1-1V5q0-1 1-1M9 4v16',
@@ -65,6 +66,24 @@ def glyph(name, color, size=17):
            'fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
     pix = QPixmap()
     pix.loadFromData(xml.encode(), 'SVG')
+    return QIcon(pix)
+
+
+def theme_swatch(ink):
+    pix = QPixmap(48, 48)
+    pix.fill(Qt.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.scale(3, 3)
+    frame = QPainterPath()
+    frame.addRoundedRect(QRectF(.5, .5, 15, 15), 3, 3)
+    painter.fillPath(frame, QColor(ink.paper))
+    painter.setClipPath(frame)
+    painter.fillRect(QRectF(0, 0, 5, 16), QColor(ink.rail))
+    painter.setClipping(False)
+    painter.setPen(QPen(QColor(ink.muted), 1))
+    painter.drawPath(frame)
+    painter.end()
     return QIcon(pix)
 
 
@@ -247,11 +266,10 @@ class TitleBar(QWidget):
 
     def _appearance(self):
         menu = QMenu(self)
-        for key, name in zip(PALETTE, ('纸白', '青竹', '麦色', '暮色', '深夜')):
-            swatch = QPixmap(14, 14)
-            swatch.fill(QColor(PALETTE[key].accent))
-            label = name + ('   ✓' if self.win.theme == key else '')
-            menu.addAction(QIcon(swatch), label).triggered.connect(lambda _, k=key: self.win.set_theme(k))
+        for key, ink in PALETTE.items():
+            label = ink.name + ('   ✓' if self.win.theme == key else '')
+            item = menu.addAction(theme_swatch(ink), label)
+            item.triggered.connect(lambda _, k=key: self.win.set_theme(k))
         menu.addSeparator()
         for label, checked, action in [('宋体阅读', self.win.serif, self.win.set_serif),
                                        ('小猫动画', self.win.cat.animate, self.win.cat.set_animate)]:

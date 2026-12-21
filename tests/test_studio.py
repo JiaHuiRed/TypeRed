@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 from test_documents import WindowCase, main, QTest, Qt, QTextCursor
 from PySide6.QtGui import QMovie
+from PySide6.QtWidgets import QMenu
 
 
 class Studio(WindowCase):
@@ -164,6 +165,23 @@ class Studio(WindowCase):
         click(1)
         self.assertEqual(w.current_file, str(doc))
         self.assertEqual(w.tab_bar.count(), 2)
+
+    def test_appearance_menu_previews_match_selected_theme(self):
+        menu = QMenu(self.w.titlebar)
+        with patch("studio.QMenu", return_value=menu), patch.object(menu, "exec"):
+            self.w.titlebar._appearance()
+        themes = {"纸白": "light", "青竹": "eye-care", "麦色": "cream", "暮色": "dark", "深夜": "night"}
+        actions = [a for a in menu.actions() if not a.icon().isNull()]
+        self.assertEqual([a.text().split()[0] for a in actions], list(themes))
+        for action, key in zip(actions, themes.values()):
+            with self.subTest(theme=key):
+                image = action.icon().pixmap(16, 16).toImage()
+                action.trigger()
+                self.assertEqual(self.w.theme, key)
+                ink = main.PALETTE[key]
+                self.assertEqual(image.pixelColor(image.rect().center()).name(), ink.paper)
+                rail = image.pixelColor(image.width() // 5, image.height() // 2)
+                self.assertEqual(rail.name(), ink.rail)
 
     def test_appearance_focus_and_compact_layout(self):
         w = self.w
