@@ -1,117 +1,71 @@
-# TypeRed — Markdown Reader & Editor 😊📖
+# TypeRed
 
-[![GitHub Release](https://img.shields.io/github/v/release/JiaHuiRed/TypeRed?label=版本&color=blue&logo=github)](CHANGELOG.md)
-[![平台](https://img.shields.io/badge/平台-Windows%2010%2F11-0078d7?logo=windows&logoColor=white)](README.md)
-[![Python](https://img.shields.io/badge/Python-3.10%2B-3776ab?logo=python&logoColor=white)](README.md)
-[![许可证](https://img.shields.io/badge/许可证-MIT-lightgrey)](LICENSE)
+**在 Windows 上读写本地 Markdown。** 打开一篇长文，按 `Ctrl+K` 找章节。想先翻到后面看看，就让左下角的小猫帮你记住这一段。
 
-> 贫穷的我用来替代 Typora 的轻量级 Markdown 阅读器 ✨
+[0.9.1 更新日志](CHANGELOG.md) · [下载已发布版本](https://github.com/JiaHuiRed/TypeRed/releases) · [MIT 许可](LICENSE)
+
+![TypeRed 首页，山景下方是最近打开的文档，左下角显示版本号](docs/home.png)
+
+## 开始使用
+
+下载 Windows 版后，解压整个目录，运行 `TypeRed.exe`。请保留同目录下的 `_internal` 文件夹。已发布版本与当前分支可能不同，下面也提供了从源码运行的方法。
+
+- **读一篇文章**　把 `.md`、`.markdown`、`.mdown` 或 `.txt` 文件拖进窗口。侧栏显示二至四级标题。按 `F11` 隐藏界面，只留正文。
+- **写一份笔记**　按 `Ctrl+N` 新建，或用 `Ctrl+E` 打开分屏。左边看预览，右边改原文。只想写字时切到「源码」，预览会暂停更新。
+- **读一张思维导图**　打开 `.xmind`，按标题层级浏览内容。需要编辑时，按 `Ctrl+Shift+S` 另存为 Markdown，原导图保持不变。
+
+## 在长文里来回走
+
+按 `Ctrl+K`，输入章节名、文件名或路径的一部分。比如两个项目里都有 `README.md`，输入 `项目名 README` 就能缩小范围。用 ↑ ↓ 选择，Enter 跳转，Esc 取消。快速跳转只查当前大纲、已打开的标签和最近文件，不扫描磁盘。
+
+**小猫可以帮你留一个回去的位置。** 点击小猫或按 `Ctrl+M` 标记当前段落，再点一次回到那里并消耗书签。右键可原地取消。已保存的 Markdown 和文本文件可以关掉再打开，最多记住 10 份文件。文件内容被外部程序改过，旧书签会失效。
+
+底栏显示当前文件路径。长路径从中间省略，悬停查看全部，点击复制。顶栏的调色板可以切换五套配色、宋体阅读和小猫动画。关掉动画，书签依然可用。
+
+![TypeRed 阅读更新日志，左侧是大纲和小猫，底栏显示文件路径与阅读进度](docs/reading.png)
+
+## 常用快捷键
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 快速跳转、标记或返回 | `Ctrl+K`、`Ctrl+M` |
+| 阅读与分屏切换、轮换三种视图 | `Ctrl+E`、`Ctrl+Shift+M` |
+| 显示或隐藏侧栏、专注模式 | `Ctrl+\`、`F11` |
+| 查找、编辑时替换、跳到源码行 | `Ctrl+F`、`Ctrl+H`、`Ctrl+G` |
+| 下一个标签、上一个标签、关闭当前标签 | `Ctrl+Tab`、`Ctrl+Shift+Tab`、`Ctrl+W` |
+| 回到上一份文档、前进 | `Alt+←`、`Alt+→` |
+| 保存、另存为、重新加载 | `Ctrl+S`、`Ctrl+Shift+S`、`Ctrl+R` |
+| 导出 HTML、导出 PDF、打印 | `Ctrl+Shift+E`、`Ctrl+Alt+P`、`Ctrl+P` |
+| 切换主题、打开使用手册 | `Ctrl+T`、`F1` |
+
+## 文件、草稿和分享
+
+**保存。** 每个标签保留自己的撤销历史。编辑时，TypeRed 每 30 秒检查当前标签，自动保存已命名、可写且有改动的文件。写回原文件时沿用识别出的 UTF-8、UTF-8 BOM 或 GBK 编码和换行风格。磁盘内容发生变化时会暂停写回，先另存一份可保留自己的修改。
+
+**找回草稿。** 编辑期间，未保存的正文和路径会暂存在本机应用数据目录的 `drafts` 文件夹中。异常退出后重新打开 TypeRed，核对找回的草稿，再手动保存。正常保存或明确放弃修改后，相应草稿会被清理。「更多」菜单可以清空最近记录和书签。
+
+**带图分享。** 导出 HTML 时默认嵌入可读取的本地图片和链接指向的原图。分享前请检查图片内容，尤其是缩略图背后的原图。也可以选择保留图片链接。导出 PDF 或打印会排版整篇文档，无需手动滚到末尾。
+
+## 从源码运行
+
+Windows 10 / 11 上可用 Python 3.14 和 Python Launcher。在仓库根目录运行以下命令。
+
+```powershell
+py -3.14 -m pip install -r requirements.txt
+py -3.14 main.py
+```
+
+也可运行 `py -3.14 main.py README.md` 直接打开文件。应用使用 PySide6、Mistune、Pygments 和 emoji。Pillow 与 PyInstaller 只用于构建。
+
+```powershell
+py -3.14 -m unittest discover -s tests -v
+.\build.bat
+```
+
+打包结果在 `dist\TypeRed\`，入口是 `TypeRed.exe`。分发时保留整个目录。
 
 ---
 
-## 📖 简介
+> 贫穷的我用来替代 Typora 的轻量级 Markdown 阅读器 ✨
 
-TypeRed 是一个轻量级本地 Markdown 阅读 / 编辑器，基于 **PySide6 + QWebEngineView**，用 **mistune** 代替 `python-markdown` 实现 5-10x 渲染加速。
-
-支持原生毛玻璃窗口（桌面壁纸穿透）、XMind 思维导图、5 种主题、分屏编辑、实时预览、语法高亮。
-
-## ✨ 特色
-
-- **毛玻璃窗口** — `WA_TranslucentBackground` 实现桌面壁纸穿透，标题栏/搜索栏/状态栏半透明
-- **mistune 渲染引擎** — 原生 C 扩展加速，大文件渲染 5-10x 提升
-- **XMind 思维导图** — 打开 `.xmind` 文件自动解析为 Markdown 渲染，支持 Zen JSON + 旧版 XML
-- **5 种主题** — 默认 / 护眼 / 米黄 / 深蓝 / 夜间
-- **自动目录** — h2-h4 级标题自动生成侧边栏 TOC，可拖拽调整宽度
-- **代码高亮** — Pygments 语法高亮，跟随主题色
-- **分屏编辑** — `Ctrl+E` 切换编辑模式，400ms 实时预览 + 同步滚动
-- **格式快捷键** — 粗体/斜体/删除线/高亮/上下标/标题/列表
-- **猫猫动画** — 打字时猫猫弹跳，空闲时 GIF 循环
-- **Emoji 短代码** — `:smile:` → 😄、`:rocket:` → 🚀，完整 emoji 词汇表支持
-- **智能排版** — `...` → …、`--` → —、`->` → → 等，代码块内不受影响
-- **图片点击放大** — 全屏遮罩查看原图，ESC/点击关闭，毛玻璃背景
-- **缩写支持** — `*[HTML]: ...` 语法自动转为 `<abbr>` 标签
-- **任务列表** — 显示 `- [ ]` 和 `- [x]` 的完成状态
-- **macOS 交通灯** — 红黄绿关闭/最小化/最大化按钮 + 无边框窗口缩放
-- **多标签页** — 同时打开多个文件，标签页拖拽排序、红色圆点关闭
-- **Ctrl+N 新建文件** — 快速创建空白 untitled 文件，自动进入编辑模式
-- **常驻状态栏** — 始终显示行数、文件大小、词数、字符数，不再一闪而过
-
-## 🖥️ 环境要求
-
-| 项目 | 要求 |
-|------|------|
-| 操作系统 | Windows 10 / 11（64 位） |
-| Python | 3.10 或更高 |
-| Visual C++ | [Microsoft Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) |
-
-> 如果报 `DLL load failed`，通常是缺少 VC++ Redistributable。
-
-## 🚀 快捷使用
-
-```bash
-py -3.14 -m pip install -r requirements.txt
-py -3.14 main.py                        # 打开应用
-py -3.14 main.py path/to/file.md        # 直接打开文件
-py -3.14 main.py path/to/file.xmind     # 打开思维导图
-```
-
-## 图片、链接与保存
-
-- 点击图片或指向本地原图的链接即可放大，按 `Esc` 或点击遮罩关闭。拖入编辑器的图片会自动插入 Markdown 图片地址。
-- 文档链接支持 `[查看章节](notes.md#第二章)`。用 `Alt+←` 和 `Alt+→` 返回或前进。网页链接交给默认浏览器，无法读取的本地附件只显示提示。
-- 发现外部改写或删除时，TypeRed 会暂停写回原文件。要保留两份内容，先按 `Ctrl+Shift+S` 将草稿另存到新文件。要放弃本页修改，按 `Ctrl+R` 并确认重新加载。
-- 长文按需加载。第一次搜索会补齐全文，搜索栏显示当前匹配位置和总数。
-
-## 回归测试
-
-安装上述依赖后，在仓库根目录运行 `py -3.14 -m unittest discover -s tests -v`。用例在临时目录下创建样本文档和独立设置，并使用 Qt 离屏窗口验证实际预览。
-
-## 📦 打包 exe
-
-```bash
-build.bat
-```
-
-输出 `dist/TypeRed/TypeRed.exe`（目录版，目标机器无需 Python 环境）。构建依赖统一使用 Python 3.14：
-
-```bat
-py -3.14 -m pip install -r requirements.txt
-build.bat
-```
-
-## ⌨️ 快捷键
-
-| 快捷键 | 功能 |
-|--------|------|
-| `Ctrl+N` | 新建文件 |
-| `Ctrl+O` | 打开文件 |
-| `Ctrl+S` | 保存 |
-| `Ctrl+Shift+S` | 另存为 |
-| `Ctrl+R` | 重新加载文件 |
-| `Ctrl+P` | 打印 |
-| `Ctrl+Alt+P` | 导出 PDF |
-| `Ctrl+Shift+E` | 导出 HTML |
-| `Ctrl+E` | 切换编辑 / 阅读模式 |
-| `Ctrl+T` | 循环切换主题 |
-| `Ctrl+F` | 搜索 |
-| `Ctrl+H` | 查找替换（编辑模式） |
-| `Ctrl+Shift+T` | 插入表格 |
-| `Alt+←` / `Alt+→` | 导航历史 |
-| `Ctrl+1`~`Ctrl+6` | 标题 h1~h6 |
-| `Ctrl+B` | 粗体 |
-| `Ctrl+I` | 斜体 |
-| `Ctrl+Alt+S` | 删除线 |
-| `Ctrl+Shift+H` | 高亮 |
-| `Ctrl+Shift+P` | 上标 |
-| `Ctrl+Shift+B` | 下标 |
-| `Ctrl+Shift+U` / `Ctrl+Shift+O` | 无序/有序列表 |
-| `Tab` / `Shift+Tab` | 缩进 |
-
-## 📜 版本历史
-> 完整变更日志参见 [CHANGELOG.md](CHANGELOG.md)。
-
-## 📏 版本规则
-
-- 小改动：`0.0.x`（bug 修复、细节调整）
-- 中改动：`0.x.0`（新功能、较大改动）
-- 大改动：`x.0.0`（架构重构、重大更新）
+这是 Red 在早期 README 里写下的一句话。今天，TypeRed 也可以用来写作了。
