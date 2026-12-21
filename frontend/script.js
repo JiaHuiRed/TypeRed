@@ -1,5 +1,5 @@
 /* author Red */
-/* TypeRed — Markdown Reader & Editor v0.9.1 — 事件委托版 */
+/* TypeRed — Markdown Reader & Editor v0.9.2 — 事件委托版 */
 /* 使用事件委托支持动态加载的内容块 */
 
 (function() {
@@ -17,8 +17,9 @@
     return document.getElementById(id) || document.getElementsByName(id)[0];
   }
   window.typeRedJump = function(id, options) {
-    if (!target(id)) window.typeRedLoadAll?.();
-    var el = target(id) || target(id.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '-').replace(/^-|-$/g, ''));
+    const slug = id.toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '-').replace(/^-|-$/g, '');
+    if (!target(id) && !target(slug)) window.typeRedLoadTarget?.(id, slug);
+    const el = target(id) || target(slug);
     if (el) el.scrollIntoView(options || {behavior: 'instant'});
   };
 

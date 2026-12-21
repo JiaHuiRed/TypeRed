@@ -461,7 +461,7 @@ class Cat(QWidget):
             self.wake()
         td = self.win._tab()
         if td is None:
-            self.setToolTip('打开使用手册')
+            self.setToolTip('查看小猫书签  Ctrl+M' if self.win.home.has_marks else '打开使用手册')
         elif td.mark is None:
             self.setToolTip('帮我记住这里  Ctrl+M')
         else:
@@ -491,8 +491,10 @@ class Cat(QWidget):
             p.setPen(QColor(c.accent))
             p.drawText(QRectF(23, 0, 60, 23), Qt.AlignCenter,
                        {'saved': '已保存', 'marked': '记住啦', 'return': '回来啦'}[self.state])
-        elif self.win._tab() and self.win._tab().mark is not None:
-            glyph('bookmark', c.accent).paint(p, 66, 14, 16, 16)
+        else:
+            td = self.win._tab()
+            if (td is not None and td.mark is not None) or (td is None and self.win.home.has_marks):
+                glyph('bookmark', c.accent).paint(p, 66, 14, 16, 16)
         p.end()
 
 
@@ -551,10 +553,15 @@ class QuickJump(QDialog):
         row = QHBoxLayout()
         self.query = QLineEdit()
         self.query.setAccessibleName('快速跳转')
-        self.query.setPlaceholderText('查找章节、已打开的标签或最近文件')
+        self.query.setPlaceholderText('查找章节、标签、最近文件或书签')
         self.query.setMinimumHeight(36)
         self.query.installEventFilter(self)
         row.addWidget(self.query)
+        self.bookmarks = button('书签', '只看小猫书签', self._toggle_bookmarks, 'bookmark', 'choice')
+        self.bookmarks.setCheckable(True)
+        self.bookmarks.setAutoDefault(False)
+        self.bookmarks.setIcon(glyph('bookmark', c.accent))
+        row.addWidget(self.bookmarks)
         close = button('', '关闭  Esc', self.reject, 'close')
         close.setAutoDefault(False)
         close.setIcon(glyph('close', c.muted))
@@ -580,17 +587,31 @@ class QuickJump(QDialog):
 
     def set_entries(self, entries):
         self.entries = [(label, label.casefold(), action) for label, action in entries]
+        self.marked = [(label, label.casefold(), action) for label, action in self.parent()._bookmark_entries()]
+        self.bookmarks.setVisible(bool(self.marked))
         self._filter(self.query.text())
+
+    def _toggle_bookmarks(self):
+        self.query.setPlaceholderText('在书签中查找文件名或路径' if self.bookmarks.isChecked()
+                                      else '查找章节、标签、最近文件或书签')
+        self._filter(self.query.text())
+        self.query.setFocus()
 
     def _filter(self, value):
         words = value.casefold().split()
-        self.matches = [entry for entry in self.entries if all(w in entry[1] for w in words)]
+        marked = self.bookmarks.isChecked()
+        pool = self.marked if marked else self.entries
+        self.matches = [entry for entry in pool if all(w in entry[1] for w in words)]
+        if words and not marked:
+            self.matches.extend(entry for entry in self.marked if all(w in entry[1] for w in words))
         self.model.setStringList([entry[0] for entry in self.matches])
         self.results.setCurrentIndex(self.model.index(0))
         if self.matches:
-            self.hint.setText(f'{len(self.matches)} 项     ↑ ↓ 选择     Enter 跳转     Esc 关闭')
+            hint = '跳转后保留书签' if marked else 'Esc 关闭'
+            self.hint.setText(f'{len(self.matches)} 项     ↑ ↓ 选择     Enter 跳转     {hint}')
         else:
-            self.hint.setText('没有匹配项，试试其他关键词' if self.entries else '打开文档后，可在这里查找章节和文件')
+            self.hint.setText('没有匹配项，试试其他关键词' if self.entries or words
+                              else '打开文档后，可在这里查找章节和文件')
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Up, Qt.Key_Down):
@@ -607,6 +628,16 @@ class QuickJump(QDialog):
             action = self.matches[row][2]
             self.accept()
             action()
+
+
+def recent_menu(win, path, pos):
+    menu = QMenu(win)
+    menu.addAction('打开文件', lambda: win.load_file(path))
+    menu.addAction('从头阅读', lambda: win.read_from_start(path))
+    menu.addSeparator()
+    menu.addAction('从最近移除', lambda: win.forget_recent(path))
+    menu.exec(pos)
+    menu.deleteLater()
 
 
 class Sidebar(QWidget):
@@ -638,6 +669,8 @@ class Sidebar(QWidget):
         self.items.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.items.itemClicked.connect(self._jump)
         self.items.itemActivated.connect(self._jump)
+        self.items.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.items.customContextMenuRequested.connect(self._recent_menu)
         row = QVBoxLayout()
         row.setContentsMargins(10, 0, 10, 0)
         self.empty = QLabel('暂无章节标题')
@@ -653,6 +686,11 @@ class Sidebar(QWidget):
         self.rows = {}
         self.source_lines = []
 
+    def _recent_menu(self, pos):
+        item = self.items.itemAt(pos)
+        if self.recent and item:
+            recent_menu(self.win, item.data(Qt.UserRole), self.items.viewport().mapToGlobal(pos))
+
     def select(self, idx):
         self.recent = bool(idx)
         self.populate()
@@ -663,10 +701,12 @@ class Sidebar(QWidget):
         self.source_lines.clear()
         self.items.setAccessibleName('最近文档' if self.recent else '文档大纲')
         if self.recent:
-            for path in self.win.get_recent_files():
-                item = QListWidgetItem(glyph('file', PALETTE[self.win.theme].muted), Path(path).name)
+            c = PALETTE[self.win.theme]
+            for path, percent, marked in self.win.recent_items():
+                icon = glyph('bookmark', c.accent) if marked else glyph('file', c.muted)
+                item = QListWidgetItem(icon, Path(path).name)
                 item.setData(Qt.UserRole, path)
-                item.setToolTip(path)
+                item.setToolTip(path + (f'\n上次读到 {percent}%' if percent else ''))
                 self.items.addItem(item)
         else:
             for slug, title, level in self.outline:
@@ -754,6 +794,7 @@ class Home(QWidget):
         head.addWidget(button('快速跳转   Ctrl+K', '快速跳转  Ctrl+K', win.quick_jump, 'search', 'minor'))
         head.addWidget(button('使用手册   F1', '使用手册  F1', win.open_guide, 'read', 'minor'))
         content.addLayout(head)
+        self.has_marks = False
         self._entries_key = None
         self.entries = QVBoxLayout()
         self.entries.setSpacing(0)
@@ -764,8 +805,9 @@ class Home(QWidget):
         height = self.win.height()
         self.hero.setFixedHeight(175 if height < 610 else min(276, height//3))
         count = max(1, min(6, (height - self.hero.height() - 204)//49))
-        paths = self.win.get_recent_files()[:count]
-        key = (self.win.theme, tuple(paths))
+        self.has_marks = bool(self.win._bookmarks())
+        rows = list(self.win.recent_items())[:count]
+        key = (self.win.theme, tuple(rows))
         if key == self._entries_key:
             return
         self._entries_key = key
@@ -774,32 +816,47 @@ class Home(QWidget):
             widget = self.entries.takeAt(0).widget()
             widget.hide()
             widget.deleteLater()
-        if not paths:
+        if not rows:
             empty = QLabel('拖入 Markdown、文本或 XMind 文件，从这里开始。')
             empty.setObjectName('minor')
             empty.setFixedHeight(48)
             self.entries.addWidget(empty)
-        for path in paths:
+        for path, percent, marked in rows:
             file = Path(path)
-            entry = button('', path, lambda f=path: self.win.load_file(f))
+            tip = path + (f'\n上次读到 {percent}%' if percent else '') + ('  ·  有书签' if marked else '')
+            entry = button('', tip, lambda f=path: self.win.load_file(f))
+            entry.setContextMenuPolicy(Qt.CustomContextMenu)
+            entry.customContextMenuRequested.connect(
+                lambda pos, f=path, btn=entry: recent_menu(self.win, f, btn.mapToGlobal(pos)))
             entry.setMinimumWidth(0)
             entry.setMaximumWidth(1700)
             entry.setFixedHeight(48)
             entry.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             line = QHBoxLayout(entry)
             line.setContentsMargins(10, 0, 14, 0)
-            for icon, text in [('file', ''), ('', file.name), ('', file.parent.name), ('next', '')]:
-                label = QLabel()
+            icon = QLabel()
+            icon.setPixmap(glyph('bookmark' if marked else 'file', c.accent).pixmap(17, 17))
+            line.addWidget(icon)
+            name = QLabel()
+            name.setTextFormat(Qt.PlainText)
+            name.setText(name.fontMetrics().elidedText(file.name, Qt.ElideMiddle, 274))
+            name.setMinimumWidth(0)
+            line.addWidget(name, 1)
+            folder = QLabel()
+            folder.setObjectName('minor')
+            folder.setTextFormat(Qt.PlainText)
+            folder.setText(folder.fontMetrics().elidedText(file.parent.name, Qt.ElideMiddle, 136))
+            line.addWidget(folder)
+            if any(row[1] for row in rows):
+                progress = QLabel('已读完' if percent == 100 else f'读到 {percent}%' if percent else '')
+                progress.setObjectName('minor')
+                progress.setAlignment(Qt.AlignVCenter | Qt.AlignRight)
+                progress.setFixedWidth(74)
+                line.addWidget(progress)
+            arrow = QLabel()
+            arrow.setPixmap(glyph('next', c.muted).pixmap(17, 17))
+            line.addWidget(arrow)
+            for label in entry.findChildren(QLabel):
                 label.setAttribute(Qt.WA_TransparentForMouseEvents)
-                if icon:
-                    label.setPixmap(glyph(icon, c.accent if icon == 'file' else c.muted).pixmap(17, 17))
-                else:
-                    label.setTextFormat(Qt.PlainText)
-                    label.setText(label.fontMetrics().elidedText(text, Qt.ElideMiddle, 274 if text == file.name else 140))
-                    if text == file.parent.name:
-                        label.setObjectName('minor')
-                line.addWidget(label)
-                if text == file.name:
-                    line.addStretch()
             self.entries.addWidget(entry)
         recolor(self, c)

@@ -1,5 +1,5 @@
 # author Red
-# TypeRed — Markdown Reader & Editor v0.9.1
+# TypeRed — Markdown Reader & Editor v0.9.2
 #//#260518 Red 0.3.0 编辑模式/实时预览/Markdown格式快捷键/上下标高亮渲染
 #//#260518 Red 0.3.1 欢迎页详细化/修复代码围栏嵌套渲染/README补全快捷键
 #//#260518 Red 0.3.2 pygments_css缓存/字数统计/编辑模式Ctrl+F指向编辑区
@@ -63,9 +63,9 @@ from PySide6.QtGui import (
 
 from bisect import bisect_right
 from studio import PALETTE, Cat, Home, PathButton, QuickJump, Sidebar, TitleBar, button, glyph, recolor, style
-from document_io import RecoveryStore, embed_images, valid_session, write_output
+from document_io import RecoveryStore, embed_images, valid_position, valid_session, write_output
 
-VERSION  = "0.9.1"
+VERSION  = "0.9.2"
 APP_NAME = "TypeRed"
 BASE_DIR = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
 
@@ -112,6 +112,7 @@ class _TabData:
     encoding: str = 'utf-8'
     newline: str = os.linesep
     scroll_y: int = 0
+    progress: int = 0
     cursor: int = 0
 
     anchor: tuple[int, int] | None = None
@@ -127,6 +128,16 @@ class _TabData:
     @property
     def label(self):
         return '使用手册' if self.path == GUIDE else os.path.basename(self.path) or 'untitled.md'
+
+    def restore_position(self, item):
+        signature = item.get('signature')
+        if signature is not None and (not self.disk_hash or signature != self.disk_hash.hex()):
+            return
+        self.cursor, self.scroll_y = item['cursor'], item['scroll']
+        self.anchor = tuple(item['anchor']) if item.get('anchor') else None
+        progress = item.get('progress')
+        if type(progress) is int and 0 <= progress <= 100:
+            self.progress = progress
 
     def set_mark(self, line):
         self.mark = line
@@ -681,11 +692,19 @@ function loadMore() {
 
 // 普通浏览保持渐进加载。全文查找、跳至未挂载的标题和恢复远处阅读位置才补齐正文。
 window.typeRedLoadThrough = function(line) {
+  const start = idx;
   while (idx < chunks.length) {
     var match = chunks[idx].match(/data-source-line="([0-9]+)"/);
     if (match && Number(match[1]) > line) break;
     append(1);
   }
+  if (idx > start && idx < chunks.length) append(1);
+};
+// 目标位于块末尾时，留出下方的视口高度，避免 scrollIntoView 被截断。
+window.typeRedLoadTarget = function(id, slug) {
+  while (idx < chunks.length && !document.getElementById(id) && !document.getElementById(slug)
+         && !document.getElementsByName(id).length) append(BATCH);
+  if (idx < chunks.length) append(1);
 };
 window.typeRedLoadAll = function() {
   if (idx < chunks.length) append(chunks.length - idx);
@@ -1533,10 +1552,15 @@ class TypeRedWindow(QMainWindow):
         if self._edit_mode:
             if self.mode == 2:
                 td.anchor = (self.editor.firstVisibleBlock().blockNumber(), 0)
+                td.scroll_y = 0
+                bar = self.editor.verticalScrollBar()
+                td.progress = round(100 * bar.value() / max(1, bar.maximum()))
             td.cursor = self.editor.textCursor().position()
             td.text = self.editor.toPlainText()
         if self.view and self._preview_ready:
             td.scroll_y = int(self.view.page().scrollPosition().y())
+            if not td.scroll_y and not td.anchor:
+                td.progress = 0
 
     def _insert_tab(self, td: _TabData) -> int:
         # addTab/removeTab 会同步发 currentChanged。数据列表和标签栏都就绪后再切换。
@@ -1592,6 +1616,7 @@ class TypeRedWindow(QMainWindow):
         td = self._tabs[idx]
         if not self._confirm_close(td):
             return
+        self._remember_reading([td])
         active = td is self._tab()
         with QSignalBlocker(self.tab_bar):
             self._tabs.pop(idx)
@@ -1599,6 +1624,8 @@ class TypeRedWindow(QMainWindow):
             self._current_tab_idx = self.tab_bar.currentIndex()
         self._flush_drafts(capture=False)
         if not active:
+            if self.sidebar.recent:
+                self.sidebar.populate()
             return
         if self._tabs:
             self._activate_tab(self._current_tab_idx)
@@ -1648,6 +1675,8 @@ class TypeRedWindow(QMainWindow):
             self.editor.attach(td)
         self.editor.setReadOnly(td.read_only)
         self._outline([])
+        if self.sidebar.recent:
+            self.sidebar.populate()
         self._progress.clear()
         self._layout_studio()
         self._pending_location = fragment, td.scroll_y, td.anchor
@@ -1735,14 +1764,12 @@ class TypeRedWindow(QMainWindow):
                         continue
                 else:
                     continue
-                td.cursor, td.scroll_y = item['cursor'], item['scroll']
+                td.restore_position(item)
                 mark = item.get('mark')
                 if 'draft' not in item and not td.read_only:
                     self._restore_mark(td)
                 elif type(mark) is int and 0 <= mark <= td.text.count('\n'):
                     td.set_mark(mark)
-                if item.get('anchor'):
-                    td.anchor = tuple(item['anchor'])
                 idx = self._insert_tab(td)
                 if i == session.get('active') or selected is None:
                     selected = idx
@@ -1768,7 +1795,13 @@ class TypeRedWindow(QMainWindow):
                 continue
             if td is self._tab():
                 active = len(tabs)
-            entry = dict(path=td.path, cursor=td.cursor, scroll=td.scroll_y, anchor=td.anchor)
+            entry = dict(path=td.path, cursor=td.cursor, scroll=td.scroll_y, anchor=td.anchor,
+                         progress=td.progress)
+            if td.disk_hash and not td.modified:
+                entry['signature'] = td.disk_hash.hex()
+            elif td.modified and not drafts:
+                # 确认放弃的草稿与原文件行号可能已经不同。
+                entry.update(cursor=0, scroll=0, anchor=None, progress=0)
             if td.read_only or (drafts and td.modified):
                 entry['mark'] = td.mark
             if drafts and td.modified:
@@ -1834,6 +1867,7 @@ class TypeRedWindow(QMainWindow):
             if not self._confirm_close(td):
                 e.ignore()
                 return
+        self._remember_reading(self._tabs)
         self._save_state()
         self._draft_timer.stop()
         try:
@@ -1849,22 +1883,85 @@ class TypeRedWindow(QMainWindow):
     # ── 最近文件 ──────────────────────────────────────────────────────────────
 
     def get_recent_files(self) -> list[str]:
-        return self._settings.value('recent_files', []) or []
+        files = self._settings.value('recent_files', [])
+        if isinstance(files, str):
+            files = [files]
+        if not isinstance(files, list):
+            return []
+        return [path for path in files if isinstance(path, str) and path][:MAX_RECENT]
 
     def _add_recent(self, path: str):
         if path == GUIDE:
             return
-        recent = self.get_recent_files()
-        if path in recent:
-            recent.remove(path)
-        recent.insert(0, path)
-        self._settings.setValue('recent_files', recent[:MAX_RECENT])
+        key = os.path.normcase(path)
+        recent = [p for p in self.get_recent_files() if os.path.normcase(p) != key]
+        self._settings.setValue('recent_files', [path] + recent[:MAX_RECENT - 1])
+        if len(recent) >= MAX_RECENT:
+            self._remember_reading()
+        if self.sidebar.recent:
+            self.sidebar.populate()
+
+    def _records(self, name):
+        try:
+            data = json.loads(self._settings.value(name, '{}'))
+            return data if isinstance(data, dict) else {}
+        except (TypeError, ValueError):
+            return {}
+
+    def _reading_positions(self):
+        return {key: item for key, item in self._records('reading_positions').items()
+                if valid_position(item) and isinstance(item.get('signature'), str)
+                and type(item.get('progress')) is int and 0 <= item['progress'] <= 100}
+
+    def _remember_reading(self, tabs=()):
+        # 只在确认关闭后写入。滚动时仅更新标签，不向配置中写正文或标题。
+        positions = self._reading_positions()
+        recent = {os.path.normcase(path) for path in self.get_recent_files()}
+        for td in tabs:
+            key = os.path.normcase(td.path)
+            if key not in recent or td.modified or td.read_only or not td.disk_hash:
+                continue
+            if not (td.scroll_y or td.cursor or (td.anchor and td.anchor[0])):
+                positions.pop(key, None)
+            else:
+                positions[key] = dict(signature=td.disk_hash.hex(), cursor=td.cursor,
+                                      scroll=td.scroll_y, anchor=td.anchor, progress=td.progress)
+        positions = {k: v for k, v in positions.items() if k in recent}
+        self._settings.setValue('reading_positions', json.dumps(positions, ensure_ascii=False))
+
+    def _restore_reading(self, td):
+        if not td.disk_hash or td.read_only:
+            return
+        item = self._reading_positions().get(os.path.normcase(td.path))
+        if item:
+            td.restore_position(item)
+
+    def recent_items(self):
+        positions = self._reading_positions()
+        marks = self._bookmarks()
+        for path in self.get_recent_files():
+            key = os.path.normcase(path)
+            item = positions.get(key, {})
+            idx = self._find_tab(path)
+            if idx is None:
+                yield path, item.get('progress', 0), key in marks
+            else:
+                td = self._tabs[idx]
+                yield path, td.progress, td.mark is not None
+
+    def forget_recent(self, path):
+        key = os.path.normcase(path)
+        self._settings.setValue('recent_files', [
+            p for p in self.get_recent_files() if os.path.normcase(p) != key])
+        self._remember_reading()
+        self.home.refresh()
         if self.sidebar.recent:
             self.sidebar.populate()
 
     def clear_recent_files(self):
         self._settings.setValue('recent_files', [])
         self._settings.remove('bookmarks')
+        self._settings.remove('reading_positions')
         for td in self._tabs:
             td.set_mark(None)
         self.cat.wake()
@@ -1872,11 +1969,14 @@ class TypeRedWindow(QMainWindow):
         if self.sidebar.recent:
             self.sidebar.populate()
 
-    def quick_jump(self):
+    def quick_jump(self, *, bookmarks=False):
         if self._preview_timer.isActive():
             self._preview_timer.stop()
             self._update_preview()
-        QuickJump(self, self._jump_entries()).open()
+        dialog = QuickJump(self, self._jump_entries())
+        if bookmarks and dialog.marked:
+            dialog.bookmarks.click()
+        dialog.open()
 
     def _jump_entries(self):
         entries = []
@@ -1904,6 +2004,47 @@ class TypeRedWindow(QMainWindow):
                 label = f'最近    {os.path.basename(path)}    ·    {os.path.dirname(path)}'
                 entries.append((label, lambda p=path: self.load_file(p)))
         return entries
+
+    def _bookmark_entries(self):
+        # 已打开的标签可能刚被编辑或还未命名，始终优先使用内存中的位置。
+        seen = set()
+        for idx, td in enumerate(self._tabs):
+            seen.add(os.path.normcase(td.path))
+            if td.mark is not None:
+                detail = os.path.dirname(td.path) if td.path and td.path != GUIDE else f'标签 {idx + 1}'
+                label = f'书签    {td.label}    ·    第 {td.mark + 1} 行    ·    {detail}'
+                yield label, lambda i=idx: self._visit_bookmark(i)
+        recent = {os.path.normcase(p): p for p in self.get_recent_files()}
+        for key, (_, line) in reversed(self._bookmarks().items()):
+            if key in seen:
+                continue
+            path = recent.get(key, key)
+            label = f'书签    {os.path.basename(path)}    ·    第 {line + 1} 行    ·    {os.path.dirname(path)}'
+            yield label, lambda p=path: self._visit_bookmark(p)
+
+    def _visit_bookmark(self, target):
+        if isinstance(target, int):
+            self.tab_bar.setCurrentIndex(target)
+        elif not self.load_file(target):
+            return
+        td = self._tab()
+        if td is None or td.mark is None:
+            self.statusBar().showMessage('文件内容已变化，原书签已失效', 3500)
+            return
+        # 直达书签不消耗标记。长文尚未完成渲染时，覆盖普通续读位置。
+        self._go_to_source_line(td.mark)
+        self.cat.react('return')
+
+    def read_from_start(self, path):
+        if self.load_file(path):
+            self._go_to_source_line(0)
+
+    def _go_to_source_line(self, line):
+        if self.mode == 2:
+            self._scroll_source(line, move_cursor=True)
+        else:
+            self._pending_location = ('', 0, (line, 0))
+            self._restore_location()
 
     def _goto_line(self):
         """Ctrl+G 跳转到指定行"""
@@ -2103,6 +2244,7 @@ class TypeRedWindow(QMainWindow):
                 f'window.scrollTo(0, {y});')
 
     def _show_welcome(self):
+        self._outline([])
         self._render_generation += 1
         self._preview_ready = False
         self._loading_overlay.hide()
@@ -2155,6 +2297,7 @@ class TypeRedWindow(QMainWindow):
                 self.statusBar().showMessage(f'打开失败：{ex}', 6000)
                 return False
             self._restore_mark(td)
+            self._restore_reading(td)
             self._capture_tab()
             old = self._tab()
             if old and not old.path and not old.modified and not old.text:
@@ -2281,7 +2424,9 @@ class TypeRedWindow(QMainWindow):
             self.statusBar().showMessage(f'重新加载失败：{ex}', 6000)
             return
         self._capture_tab()
-        fresh.cursor, fresh.scroll_y, fresh.anchor = old.cursor, old.scroll_y, old.anchor
+        if old.disk_hash == fresh.disk_hash and not old.modified:
+            fresh.cursor, fresh.scroll_y, fresh.anchor = old.cursor, old.scroll_y, old.anchor
+            fresh.progress = old.progress
         if fresh.read_only:
             fresh.set_mark(old.mark)
         else:
@@ -2361,6 +2506,8 @@ class TypeRedWindow(QMainWindow):
             self._update_preview()
         elif mode == 1:
             self._preview_scrolled()
+        elif self._preview_ready:
+            self._position_timer.start()
         self._update_status_bar()
 
     def toggle_sidebar(self):
@@ -2458,11 +2605,11 @@ class TypeRedWindow(QMainWindow):
             self.editor.verticalScrollBar().setValue(block.firstLineNumber())
 
     def _bookmarks(self):
-        try:
-            data = json.loads(self._settings.value('bookmarks', '{}'))
-            return data if isinstance(data, dict) else {}
-        except (TypeError, ValueError):
-            return {}
+        data = self._records('bookmarks')
+        return {path: value for path, value in data.items()
+                if os.path.isabs(path) and '\0' not in path and isinstance(value, list)
+                and len(value) == 2 and isinstance(value[0], str) and re.fullmatch('[0-9a-f]{32}', value[0])
+                and type(value[1]) is int and 0 <= value[1] < 10**9}
 
     def _store_mark(self, td):
         # 草稿中的行号可能与磁盘不同。保存成功再记录，取消则立即生效。
@@ -2483,35 +2630,43 @@ class TypeRedWindow(QMainWindow):
         if not td.disk_hash or td.read_only:
             return
         value = self._bookmarks().get(os.path.normcase(td.path))
-        if (isinstance(value, list) and len(value) == 2 and value[0] == td.disk_hash.hex()
-                and type(value[1]) is int and 0 <= value[1] <= td.text.count('\n')):
-            td.set_mark(value[1])
+        if value:
+            if value[0] == td.disk_hash.hex() and value[1] <= td.text.count('\n'):
+                td.set_mark(value[1])
+            else:
+                self._store_mark(td)  # 清理失效书签，避免它一直出现在快速跳转中。
 
+    def _change_mark(self, td, line):
+        td.set_mark(line)
+        self._store_mark(td)
+        if self.sidebar.recent:
+            self.sidebar.populate()
+        if td.modified:
+            self._draft_timer.start()
 
     def clear_mark(self):
         td = self._tab()
         if td is not None:
-            td.set_mark(None)
-            self._store_mark(td)
+            self._change_mark(td, None)
             self.cat.wake()
             self.statusBar().showMessage('已取消本页标记', 1600)
 
     def toggle_mark(self):
         td = self._tab()
         if td is None:
-            self.open_guide()
+            if self._bookmarks():
+                self.quick_jump(bookmarks=True)
+            else:
+                self.open_guide()
             return
         use_editor = self._edit_mode and (not self._preview_ready or self._preview_timer.isActive())
         if td.mark is not None:
             line = td.mark
             if use_editor:
                 self._scroll_source(line, move_cursor=True)
-            elif self._preview_ready:
-                self.view.page().runJavaScript(f'window.typeRedScrollToLine?.({line}, 0)')
             else:
-                return
-            td.set_mark(None)
-            self._store_mark(td)
+                self._go_to_source_line(line)
+            self._change_mark(td, None)
             self.cat.react('return')
             self.statusBar().showMessage('已回到标记的段落', 2000)
             return
@@ -2521,8 +2676,7 @@ class TypeRedWindow(QMainWindow):
             if (self._tab() is not td or generation != self._render_generation
                     or not isinstance(line, (int, float)) or line < 0):
                 return
-            td.set_mark(int(line))
-            self._store_mark(td)
+            self._change_mark(td, int(line))
             self.cat.react('marked')
             self.statusBar().showMessage('已记住这一段。再次点击小猫或按 Ctrl+M 返回', 3200)
 
@@ -2599,18 +2753,27 @@ class TypeRedWindow(QMainWindow):
 
         def remember(value):
             if td is self._tab() and generation == self._render_generation and isinstance(value, str):
-                parts = value.split('|', 2)
-                if len(parts) != 3:
+                parts = value.split('|', 3)
+                if len(parts) != 4 or not parts[0].isdigit():
                     return
-                value, slug, percent = parts
+                width, value, slug, percent = parts
+                # 分屏切换时 Chromium 可能仍按上一帧宽度排版。此时沿用像素位置，
+                # 避免同一个滚动高度在新布局下被解释成另一段文字。
+                if abs(int(width) - self.view.width() * self.view.devicePixelRatioF()) > 3:
+                    return
                 if percent.isdigit():
+                    td.progress = int(percent)
                     self._progress.setText(f'阅读 {percent}%    ')
                 self.sidebar.highlight(slug)
                 if re.fullmatch(r'[0-9]{1,9}:-?[0-9]{1,9}', value):
                     td.anchor = tuple(map(int, value.split(':')))
+                else:
+                    # 直接回到页首时 Qt 可能合并滚动信号，不能继续沿用上次的段落。
+                    td.anchor = None
 
         self.view.page().runJavaScript(
-            "[window.typeRedReadingPosition?.(), window.typeRedSection?.(), "
+            "[Math.round(innerWidth * devicePixelRatio), "
+            "window.typeRedReadingPosition?.(), window.typeRedSection?.(), "
             f"window.typeRedProgress?.({self._line_count})].join('|')", 0, remember)
 
     def _preview_scrolled(self, position=None):

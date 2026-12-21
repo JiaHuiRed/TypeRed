@@ -81,18 +81,22 @@ def embed_images(body, source):
     return ''.join(parts), len(parser.missing)
 
 
+def valid_position(item):
+    if not isinstance(item, dict):
+        return False
+    for name in ('cursor', 'scroll'):
+        if type(item.get(name)) is not int or not 0 <= item[name] <= 2**31 - 1:
+            return False
+    anchor = item.get('anchor')
+    return (anchor is None or (isinstance(anchor, list) and len(anchor) == 2
+            and all(type(n) is int and abs(n) < 10**9 for n in anchor) and anchor[0] >= 0))
+
+
 def valid_session(data):
     if not isinstance(data, dict) or not isinstance(data.get('tabs'), list):
         return False
     for item in data['tabs']:
-        if not isinstance(item, dict) or not isinstance(item.get('path'), str):
-            return False
-        for name in ('cursor', 'scroll'):
-            if type(item.get(name)) is not int or not 0 <= item[name] <= 2**31 - 1:
-                return False
-        anchor = item.get('anchor')
-        if anchor is not None and (not isinstance(anchor, list) or len(anchor) != 2 or
-                                   not all(type(n) is int and abs(n) < 10**9 for n in anchor)):
+        if not valid_position(item) or not isinstance(item.get('path'), str):
             return False
         if 'draft' in item:
             if not isinstance(item['draft'], str) or item.get('encoding') not in ('utf-8', 'utf-8-sig', 'gbk'):
