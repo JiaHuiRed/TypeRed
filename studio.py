@@ -6,10 +6,11 @@ from pathlib import Path
 import random
 from typing import NamedTuple
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QDir, QEvent, QPointF, QRectF, QSize, QStringListModel, Qt, QTimer
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QMovie, QPainter,
                            QPainterPath, QPen, QPixmap, QPolygonF)
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QLabel, QListWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QListView, QListWidget,
                                QListWidgetItem, QMenu, QPushButton, QSizePolicy,
                                QTabBar, QVBoxLayout, QWidget)
 
@@ -122,15 +123,17 @@ def style(c):
         QTabBar QToolButton {{background:{c.paper}; border:none;}}
         QPushButton#closeTab {{padding:0; border:none; border-radius:5px;}}
         QPushButton#closeTab:hover {{background:{c.tint};}}
-        QListWidget {{background:transparent; border:none; outline:none;}}
-        QListWidget::item {{height:33px; border-radius:6px; padding:0 9px; color:{c.muted};}}
-        QListWidget::item:hover {{background:{c.well}; color:{c.text};}}
-        QListWidget::item:selected {{background:{c.tint}; color:{c.accent};}}
+        QListView {{background:transparent; border:none; outline:none;}}
+        QListView::item {{height:33px; border-radius:6px; padding:0 9px; color:{c.muted};}}
+        QListView::item:hover {{background:{c.well}; color:{c.text};}}
+        QListView::item:selected {{background:{c.tint}; color:{c.accent};}}
         QSplitter::handle {{background:{c.line};}}
         QSplitter::handle:hover {{background:{c.accent};}}
         QStatusBar {{border-top:1px solid {c.line}; padding:0 9px; font-size:12px; color:{c.muted};}}
         QStatusBar::item {{border:none;}}
         QStatusBar QPushButton {{font-size:12px; padding:0 3px; color:{c.muted};}}
+        QStatusBar QPushButton#path {{text-align:left; background:transparent; color:{c.muted};}}
+        QStatusBar QPushButton#path:enabled:hover {{color:{c.accent};}}
         QMenu {{background:{c.paper}; border:1px solid {c.line}; padding:5px;}}
         QMenu::item {{padding:7px 20px 7px 22px; border-radius:5px;}}
         QMenu::item:selected {{background:{c.tint}; color:{c.accent};}}
@@ -269,8 +272,8 @@ class TitleBar(QWidget):
             ('导出 PDF…\tCtrl+Alt+P', w.export_pdf, w._tab()),
             ('导出 HTML…\tCtrl+Shift+E', w.export_html, w._tab()),
             ('打印…\tCtrl+P', w.print_document, w._tab()), ('', None, False),
-            ('专注模式\tF11', w.toggle_focus, w._tab()),
-            ('使用手册\tF1', w.open_guide, True), ('清空最近记录', w.clear_recent_files, w.get_recent_files()),
+            ('快速跳转\tCtrl+K', w.quick_jump, True), ('专注模式\tF11', w.toggle_focus, w._tab()),
+            ('使用手册\tF1', w.open_guide, True), ('清空最近记录和书签', w.clear_recent_files, True),
         ]:
             if not text:
                 menu.addSeparator()
@@ -462,7 +465,7 @@ class Cat(QWidget):
         elif td.mark is None:
             self.setToolTip('帮我记住这里  Ctrl+M')
         else:
-            self.setToolTip('回到标记的位置  Ctrl+M\n右键取消标记')
+            self.setToolTip(f'回到第 {td.mark + 1} 行  Ctrl+M\n右键取消标记')
 
     def mouseReleaseEvent(self, e):
         if self.rect().contains(e.position().toPoint()):
@@ -491,6 +494,119 @@ class Cat(QWidget):
         elif self.win._tab() and self.win._tab().mark is not None:
             glyph('bookmark', c.accent).paint(p, 66, 14, 16, 16)
         p.end()
+
+
+class PathButton(QPushButton):
+    """底栏按可用空间截短路径，复制时始终使用完整的本机路径。"""
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.path = ''
+        self.label = ''
+        self.setObjectName('path')
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(72)
+        self.setFixedHeight(26)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.clicked.connect(self._copy)
+
+    def display(self, path, fallback):
+        native = QDir.toNativeSeparators(path)
+        label = native or fallback
+        if (native, label) == (self.path, self.label):
+            return
+        self.path, self.label = native, label
+        self.setEnabled(bool(native))
+        self.setCursor(Qt.PointingHandCursor if native else Qt.ArrowCursor)
+        self.setToolTip(f'{native}\n点击复制完整路径' if native else '')
+        self.setAccessibleName(f'复制路径 {native}' if native else label)
+        self._elide()
+
+    def _elide(self):
+        text = self.fontMetrics().elidedText(self.label, Qt.ElideMiddle, max(0, self.width() - 12))
+        self.setText(text.replace('&', '&&'))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+    def _copy(self):
+        if self.path:
+            QApplication.clipboard().setText(self.path)
+            self.win.statusBar().showMessage('已复制文件路径', 1400)
+
+
+class QuickJump(QDialog):
+    """只绘制可见项，按已有标题和路径筛选，不读取文件内容。"""
+    def __init__(self, win, entries):
+        super().__init__(win, Qt.Dialog | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setWindowTitle('快速跳转')
+        self.setObjectName('jump')
+        self.resize(min(620, win.width() - 48), min(354, win.height() - 48))
+        c = PALETTE[win.theme]
+        self.setStyleSheet(f'#jump {{background:{c.paper}; border:1px solid {c.line};}}')
+        col = QVBoxLayout(self)
+        col.setContentsMargins(16, 14, 16, 10)
+        row = QHBoxLayout()
+        self.query = QLineEdit()
+        self.query.setAccessibleName('快速跳转')
+        self.query.setPlaceholderText('查找章节、已打开的标签或最近文件')
+        self.query.setMinimumHeight(36)
+        self.query.installEventFilter(self)
+        row.addWidget(self.query)
+        close = button('', '关闭  Esc', self.reject, 'close')
+        close.setAutoDefault(False)
+        close.setIcon(glyph('close', c.muted))
+        row.addWidget(close)
+        col.addLayout(row)
+        self.results = QListView()
+        self.results.setAccessibleName('跳转结果')
+        self.results.setUniformItemSizes(True)
+        self.results.setTextElideMode(Qt.ElideMiddle)
+        self.results.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.results.setFocusPolicy(Qt.NoFocus)
+        self.model = QStringListModel(self)
+        self.results.setModel(self.model)
+        col.addWidget(self.results, 1)
+        self.hint = QLabel()
+        self.hint.setObjectName('minor')
+        col.addWidget(self.hint)
+        self.query.textChanged.connect(self._filter)
+        self.query.returnPressed.connect(self.choose)
+        self.results.clicked.connect(self.choose)
+        self.set_entries(entries)
+        self.query.setFocus()
+
+    def set_entries(self, entries):
+        self.entries = [(label, label.casefold(), action) for label, action in entries]
+        self._filter(self.query.text())
+
+    def _filter(self, value):
+        words = value.casefold().split()
+        self.matches = [entry for entry in self.entries if all(w in entry[1] for w in words)]
+        self.model.setStringList([entry[0] for entry in self.matches])
+        self.results.setCurrentIndex(self.model.index(0))
+        if self.matches:
+            self.hint.setText(f'{len(self.matches)} 项     ↑ ↓ 选择     Enter 跳转     Esc 关闭')
+        else:
+            self.hint.setText('没有匹配项，试试其他关键词' if self.entries else '打开文档后，可在这里查找章节和文件')
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.KeyPress and event.key() in (Qt.Key_Up, Qt.Key_Down):
+            row = self.results.currentIndex().row()
+            if self.matches:
+                row = (row + (1 if event.key() == Qt.Key_Down else -1)) % len(self.matches)
+                self.results.setCurrentIndex(self.model.index(row))
+            return True
+        return super().eventFilter(obj, event)
+
+    def choose(self):
+        row = self.results.currentIndex().row()
+        if 0 <= row < len(self.matches):
+            action = self.matches[row][2]
+            self.accept()
+            action()
 
 
 class Sidebar(QWidget):
@@ -635,6 +751,7 @@ class Home(QWidget):
         heading.setObjectName('section')
         head.addWidget(heading)
         head.addStretch()
+        head.addWidget(button('快速跳转   Ctrl+K', '快速跳转  Ctrl+K', win.quick_jump, 'search', 'minor'))
         head.addWidget(button('使用手册   F1', '使用手册  F1', win.open_guide, 'read', 'minor'))
         content.addLayout(head)
         self._entries_key = None
