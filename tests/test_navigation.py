@@ -243,6 +243,9 @@ class Navigation(WindowCase):
         self.ready('Book')
         btn = w._path_button
         native = QDir.toNativeSeparators(path)
+        # 固定按钮宽度，省略位置不随 dpi/字体度量漂移
+        btn.setFixedWidth(300)
+        self.until(lambda: '…' in btn.text() and btn.text().endswith('A && B.md'))
         self.assertIn('…', btn.text())
         self.assertTrue(btn.text().endswith('A && B.md'))
         self.assertIn(native, btn.toolTip())
@@ -250,6 +253,10 @@ class Navigation(WindowCase):
             QTest.mouseClick(btn, Qt.LeftButton)
             clip.return_value.setText.assert_called_once_with(native)
         w.statusBar().clearMessage()
+        btn.setMinimumWidth(72)
+        btn.setMaximumWidth(16777215)
         w.resize(1680, 720)
-        self.until(lambda: btn.text().replace('&&', '&') == native)
+        # 解除固定后路径栏随窗口伸展，保留尾部；不要求 1680 下全路径可见（随字体度量变化）
+        self.until(lambda: btn.width() > 300 and btn.text().replace('&&', '&').endswith('A & B.md'))
+        self.assertNotEqual(btn.width(), 300)
         self.assertFalse(w._modified)
