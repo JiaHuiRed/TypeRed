@@ -30,6 +30,9 @@ version.txt
 # Local agent memory and telemetry
 .redcode/
 
+# Local chat attachments
+.attachments/
+
 # Local analysis artifacts (session work notes, not source)
 OPTIMIZE.md
 analysis_*.txt
